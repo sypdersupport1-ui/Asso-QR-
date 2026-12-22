@@ -1,0 +1,223 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1793362775755,
+      "tag": "0000_clammy_sway",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1793362800000,
+      "tag": "0001_tenant_isolation_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1793530445991,
+      "tag": "0002_oval_ghost_rider",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1793534137654,
+      "tag": "0003_jazzy_ultron",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1793536447725,
+      "tag": "0004_goofy_zeigeist",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1793556073677,
+      "tag": "0005_staff_verified_phone_consistency",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1793558740470,
+      "tag": "0006_graceful_ultimo",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1793565000000,
+      "tag": "0007_audit_log_immutability",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1793570000000,
+      "tag": "0008_root_authority_and_audit_hardening",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1793580000000,
+      "tag": "0009_approval_workflow_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1793590000000,
+      "tag": "0010_approval_snapshot_immutability",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1793600000000,
+      "tag": "0011_approved_decision_immutability",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1793610000000,
+      "tag": "0012_menu_price_override_permission",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1793620000000,
+      "tag": "0013_revoke_menu_override_delete",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1793630000000,
+      "tag": "0014_core_financial_ledgers",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1793640000000,
+      "tag": "0015_payment_reference_registry",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1793650000000,
+      "tag": "0016_pay_first_order_holds",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1793660000000,
+      "tag": "0017_pay_first_lifecycle_remediation",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1793670000000,
+      "tag": "0018_external_receipt_payment_method",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1793680000000,
+      "tag": "0019_external_receipt_reversals",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1793690000000,
+      "tag": "0020_route2_refund_lifecycle",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1793700000000,
+      "tag": "0021_cash_drawer_and_business_day_close",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1793710000000,
+      "tag": "0022_financial_escalation_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1793720000000,
+      "tag": "0023_notification_delivery_acknowledgment_separation",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1793730000000,
+      "tag": "0024_kitchen_fulfillment_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1793740000000,
+      "tag": "0025_workstream_1a_admin_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1793750000000,
+      "tag": "0026_service_context_admin_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1793760000000,
+      "tag": "0027_guest_session_lookup_policy",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1793770000000,
+      "tag": "0028_staff_session_cookie_bridge",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1793780000000,
+      "tag": "0029_finance_rbac_permissions_seed",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1793790000000,
+      "tag": "0030_menu_modifiers",
+      "breakpoints": true
+    }
+  ]
+}

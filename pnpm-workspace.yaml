@@ -1,0 +1,7 @@
+packages:
+  # Product applications
+  - "apps/*"
+  # Shared packages (types, client, tsconfig)
+  - "packages/*"
+  # Backend services
+  - "services/*"

@@ -1,0 +1,1246 @@
+openapi: "3.1.0"
+
+info:
+  title: ASSO QR Order — Customer API
+  version: "1.0.0-draft"
+  description: |
+    **Status:** Draft skeleton — no endpoints implemented.
+
+    The Customer API is the interface between customer-facing clients (QR web experience
+    and future mobile app) and the ASSO QR Order backend. It is deliberately independent
+    of Next.js so that a future mobile application can use the same endpoints without
+    modification.
+
+    ## Client generation
+    The TypeScript web client in `packages/api-client/` is **generated** from this
+    OpenAPI spec, not written by hand. A future Flutter, React Native, or other mobile
+    client must generate its own client from this same spec using the appropriate
+    generator for that platform — the TypeScript client is not shared across platforms.
+    Generated files are build artifacts; they are regenerated whenever this spec changes.
+
+    ## Audience
+    Anonymous customers and guest sessions. No staff or platform-operator operations
+    are exposed through this document.
+
+    ## Versioning
+    - All paths are prefixed with `/customer/v1/`.
+    - Breaking changes require a new version prefix.
+    - Non-breaking additions (new optional fields, new optional endpoints) do not require
+      a version bump.
+
+    ## Authentication
+    Guest sessions are issued by the backend as opaque bearer tokens, scoped to a
+    resolved business/outlet/service context. Guest session tokens must not depend on
+    Next.js-only state. Order tracking uses separate, narrowly scoped tracking credentials.
+
+    Customer account creation, SMS/OTP, and push notification delivery are deferred.
+    See DEC-031 (provisional) and open question Q-050.
+
+    ## Key constraints (from Decision Register v0.7)
+    - Prices, taxes, availability, QR context resolution, and order-state transitions
+      are calculated and enforced by the backend. Never trust client-supplied values.
+    - Guest session and order tracking tokens must be protected from logs, analytics,
+      and third-party referrers.
+    - This API must be callable from a future mobile client without rewriting domain logic.
+
+    ## Blocked endpoints
+    The following endpoint categories cannot be designed until open questions are answered:
+    - Tax document / receipt delivery (blocked: B-01, KG-01, KG-04)
+    - Guest account creation or claiming (DEC-031 open)
+    - QR token validation details (blocked: B-10, KG-03)
+    - Order cancellation details (blocked: B-08, B-11)
+
+  contact:
+    name: ASSO QR Order — Product Owner
+  license:
+    name: Proprietary
+
+servers:
+  - url: "https://api.example.com/customer/v1"
+    description: >
+      Placeholder — production server URL not yet selected.
+      Replace with the approved hostname from ADR-0003 (hosting) once VG-03 passes.
+  - url: "http://localhost:3001/customer/v1"
+    description: Local development
+
+tags:
+  - name: qr-context
+    description: QR token resolution and context validation
+  - name: menu
+    description: Menu browsing (published items and availability)
+  - name: guest-session
+    description: Guest session lifecycle
+  - name: orders
+    description: Order submission and status tracking
+
+# ─── Security schemes ────────────────────────────────────────────────────────
+components:
+  securitySchemes:
+    GuestSessionToken:
+      type: http
+      scheme: bearer
+      description: >
+        Opaque bearer token issued by the backend for a validated guest session.
+        Scoped to a specific business/outlet/service context.
+        Must not depend on Next.js state.
+    OrderTrackingToken:
+      type: http
+      scheme: bearer
+      description: >
+        Narrowly scoped opaque token for tracking a specific order.
+        Separate from the guest session token.
+
+  schemas:
+    # ── Shared error response ───────────────────────────────────────────────
+    ErrorResponse:
+      type: object
+      required: [error, trace_id]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Machine-readable error code (stable; use in client logic)
+              example: qr_token_invalid
+            message:
+              type: string
+              description: Human-readable error message (may change; do not parse)
+            details:
+              type: object
+              additionalProperties: true
+              description: Optional structured details (e.g. field-level validation errors)
+        trace_id:
+          type: string
+          description: >
+            Correlation ID. Include this in support requests so server-side logs can
+            be located. Must not leak sensitive data.
+
+    # ── Money ───────────────────────────────────────────────────────────────
+    PaiseAmount:
+      type: integer
+      format: int64
+      minimum: 0
+      description: >
+        All monetary amounts are expressed as non-negative integer paise (INR × 100).
+        Never use floating-point. Negative amounts are not valid in this context.
+      example: 18000 # ₹180.00
+
+    TaxBreakdown:
+      type: object
+      required: [cgst_paise, sgst_paise]
+      description: Breakdown of applicable taxes. Both 0 in initial dev slice with tax disabled.
+      properties:
+        cgst_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+          example: 0
+        sgst_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+          example: 0
+
+    OrderItemModifierSelection:
+      type: object
+      required: [modifier_group_id, options]
+      description: SP-21 canonical grouped modifier selection payload for an order line.
+      properties:
+        modifier_group_id:
+          type: string
+          format: uuid
+        options:
+          type: array
+          items:
+            type: object
+            required: [option_id]
+            properties:
+              option_id:
+                type: string
+                format: uuid
+              quantity:
+                type: integer
+                minimum: 1
+                maximum: 20
+                default: 1
+
+    OrderLineModifierSnapshot:
+      type: object
+      required:
+        - modifier_group_id
+        - modifier_option_id
+        - group_name_snapshot
+        - option_name_snapshot
+        - price_paise_snapshot
+        - selected_quantity
+        - line_total_paise_snapshot
+        - group_display_order
+        - option_display_order
+      properties:
+        modifier_group_id:
+          type: string
+          format: uuid
+        modifier_option_id:
+          type: string
+          format: uuid
+        group_name_snapshot:
+          type: string
+        option_name_snapshot:
+          type: string
+        price_paise_snapshot:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+        selected_quantity:
+          type: integer
+          minimum: 1
+          maximum: 20
+        line_total_paise_snapshot:
+          type: integer
+          minimum: 0
+        group_display_order:
+          type: integer
+        option_display_order:
+          type: integer
+
+    OrderLineItemSnapshot:
+      type: object
+      required: [item_id, item_name, base_price_paise, quantity, line_subtotal_paise, tax_paise]
+      description: Immutable order-line snapshot captured at order placement time.
+      properties:
+        item_id:
+          type: string
+          format: uuid
+        item_name:
+          type: string
+          description: Snapshotted item name at order placement.
+          example: "Paneer Butter Masala"
+        base_price_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+          description: Snapshotted base price in integer paise.
+          example: 18000
+        quantity:
+          type: integer
+          minimum: 1
+          example: 2
+        modifier_subtotal_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+          description: Sum of SP-21 modifier line totals (price * option_qty * item_qty) in integer paise.
+          example: 6000
+        line_subtotal_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+          description: (quantity * base_price_paise) + modifier_subtotal_paise in integer paise.
+          example: 42000
+        tax_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+          description: Snapshotted tax in integer paise (0 in initial dev slice).
+          example: 0
+        notes:
+          type: string
+          nullable: true
+        modifiers_snapshot:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderLineModifierSnapshot"
+
+    CustomerOrderResponse:
+      type: object
+      required:
+        - id
+        - status
+        - daily_order_number
+        - bill_id
+        - session_id
+        - subtotal_paise
+        - tax_paise
+        - tax_breakdown
+        - total_paise
+        - currency
+        - items
+        - created_at
+        - tracking_token
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Unique persisted order identifier.
+        status:
+          type: string
+          enum: [AwaitingStaffAcceptance]
+          description: Canonical initial status for pending dine-in QR orders.
+          example: AwaitingStaffAcceptance
+        daily_order_number:
+          type: string
+          nullable: true
+          description: Strictly null while pending. Sequential #001 format is allocated atomically on staff acceptance.
+          example: null
+        bill_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Strictly null for pending dine-in orders. Bound atomically on staff acceptance.
+          example: null
+        session_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Strictly null for pending dine-in orders. Created/bound atomically on staff acceptance.
+          example: null
+        subtotal_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+          description: Calculated by server using base prices * quantities in integer paise.
+          example: 36000
+        tax_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+          description: 0 in initial development slice (tax disabled).
+          example: 0
+        tax_breakdown:
+          $ref: "#/components/schemas/TaxBreakdown"
+        total_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+          description: Final payable total in integer paise (subtotal + tax).
+          example: 36000
+        currency:
+          type: string
+          example: INR
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderLineItemSnapshot"
+        customer_notes:
+          type: string
+          nullable: true
+        tracking_token:
+          type: string
+          description: Scoped token for order tracking view.
+        created_at:
+          type: string
+          format: date-time
+
+    PayFirstOrderResponse:
+      type: object
+      required:
+        - id
+        - tenant_id
+        - outlet_id
+        - context_id
+        - status
+        - subtotal_paise
+        - tax_paise
+        - total_paise
+        - currency
+        - expires_at
+        - hold_until
+        - needs_manager_resolution
+        - tracking_token
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        outlet_id:
+          type: string
+          format: uuid
+        context_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [AwaitingPayment, Released, Cancelled, Expired]
+        subtotal_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+        tax_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+        total_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+        currency:
+          type: string
+          example: INR
+        expires_at:
+          type: string
+          format: date-time
+        hold_until:
+          type: string
+          format: date-time
+          nullable: true
+        needs_manager_resolution:
+          type: boolean
+        tracking_token:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    PaymentIntentResponse:
+      type: object
+      required:
+        - payment_intent_id
+        - order_id
+        - provider
+        - provider_intent_id
+        - payment_method
+        - amount_paise
+        - amount_received_paise
+        - status
+        - qr_data
+        - expires_at
+        - hold_until
+        - hold_extension_count
+        - remaining_seconds
+        - created_at
+      properties:
+        payment_intent_id:
+          type: string
+          format: uuid
+        order_id:
+          type: string
+          format: uuid
+        provider:
+          type: string
+        provider_intent_id:
+          type: string
+        payment_method:
+          type: string
+          enum: [UPI, Card]
+        amount_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+        amount_received_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+        status:
+          type: string
+          example: Created
+        qr_data:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        hold_until:
+          type: string
+          format: date-time
+        hold_extension_count:
+          type: integer
+          minimum: 0
+        remaining_seconds:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+
+    ProcessingHeartbeatResponse:
+      type: object
+      required:
+        - order_id
+        - status
+        - hold_until
+        - hold_extension_count
+        - extended
+      properties:
+        order_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        hold_until:
+          type: string
+          format: date-time
+        hold_extension_count:
+          type: integer
+          minimum: 0
+        extended:
+          type: boolean
+
+    HoldStatusResponse:
+      type: object
+      required:
+        - order_id
+        - status
+        - subtotal_paise
+        - tax_paise
+        - total_paise
+        - total_received_paise
+        - remaining_balance_paise
+        - expires_at
+        - hold_until
+        - hold_extension_count
+        - needs_manager_resolution
+        - db_now
+        - remaining_seconds
+        - is_hold_active
+        - is_expired
+      properties:
+        order_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [AwaitingPayment, Released, Cancelled, Expired]
+        subtotal_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+        tax_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+        total_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+        total_received_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+        remaining_balance_paise:
+          $ref: "#/components/schemas/PaiseAmount"
+        expires_at:
+          type: string
+          format: date-time
+        hold_until:
+          type: string
+          format: date-time
+          nullable: true
+        hold_extension_count:
+          type: integer
+          minimum: 0
+        needs_manager_resolution:
+          type: boolean
+        db_now:
+          type: string
+          format: date-time
+        remaining_seconds:
+          type: integer
+          minimum: 0
+        is_hold_active:
+          type: boolean
+        is_expired:
+          type: boolean
+
+# ─── Paths ───────────────────────────────────────────────────────────────────
+paths:
+  /customer/v1/qr/{token}:
+    get:
+      tags:
+        - qr-context
+      summary: Resolve QR token and service context
+      description: |
+        Resolves an opaque QR token to its business, outlet, and service context.
+        Issues an initial guest session token scoped to this context.
+        Does NOT create a table session or bill.
+      operationId: resolveQrToken
+      parameters:
+        - name: token
+          in: path
+          required: true
+          description: Opaque QR code token scanned by the customer
+          schema:
+            type: string
+      security: []
+      responses:
+        "200":
+          description: >
+            QR token successfully resolved. Under DECISION Q-SP11A and Task 1.6.1, browser clients receive
+            the guest session via an HttpOnly cookie (asso_guest_session), with Cache-Control: no-store
+            and Referrer-Policy: no-referrer. The raw guest_session_token is strictly omitted from JSON
+            responses for all clients. An authenticated native client contract is planned as separate future work.
+          headers:
+            Set-Cookie:
+              description: HttpOnly guest session cookie (asso_guest_session)
+              schema:
+                type: string
+                example: asso_guest_session=...; Path=/; HttpOnly; SameSite=Lax; Max-Age=7200
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store, no-cache, must-revalidate, private
+            Referrer-Policy:
+              schema:
+                type: string
+                example: no-referrer
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - business
+                  - outlet
+                  - service_context
+                properties:
+                  guest_session_token:
+                    type: string
+                    description: Opaque bearer token for native mobile clients (omitted in browser JSON responses).
+                  business:
+                    type: object
+                    required: [id, name]
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      name:
+                        type: string
+                  outlet:
+                    type: object
+                    required: [id, name, currency, tax_enabled]
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      name:
+                        type: string
+                      currency:
+                        type: string
+                        default: INR
+                        example: INR
+                      tax_enabled:
+                        type: boolean
+                        description: CRM-controlled tax toggle. False for development slice (tax disabled).
+                        example: false
+                  service_context:
+                    type: object
+                    required: [id, label, type]
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      label:
+                        type: string
+                        example: "Table 4"
+                      type:
+                        type: string
+                        enum: [DineIn, Counter, Takeaway]
+                        example: DineIn
+                  active_session:
+                    type: object
+                    nullable: true
+                    description: Null for new dine-in visits. Table session is NOT created on QR scan; it is created atomically upon staff acceptance.
+        "400":
+          description: Malformed or invalid token parameter
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: QR token not found, revoked, or context inactive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          description: Guest session policy unresolved (SP-11 pending approval). Valid QR context verified but session token issuance is suspended.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /customer/v1/menu:
+    get:
+      tags:
+        - menu
+      summary: Retrieve published menu for resolved context
+      description: |
+        Retrieves the published menu, categories, and available items for the resolved context.
+        Prices are displayed as base prices. Subtotal arithmetic uses integer paise.
+        Tax remains disabled in the initial slice (tax_enabled = false).
+      operationId: getPublishedMenu
+      security:
+        - GuestSessionToken: []
+      responses:
+        "200":
+          description: Published menu categories and items
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - outlet_id
+                  - currency
+                  - tax_enabled
+                  - categories
+                properties:
+                  outlet_id:
+                    type: string
+                    format: uuid
+                  currency:
+                    type: string
+                    example: INR
+                  tax_enabled:
+                    type: boolean
+                    description: CRM-controlled tax configuration toggle (false in development slice).
+                    example: false
+                  categories:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, display_order, items]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        name:
+                          type: string
+                          example: "Main Course"
+                        display_order:
+                          type: integer
+                          example: 1
+                        items:
+                          type: array
+                          items:
+                            type: object
+                            required: [id, name, base_price_paise, is_available]
+                            properties:
+                              id:
+                                type: string
+                                format: uuid
+                              name:
+                                type: string
+                                example: "Paneer Butter Masala"
+                              description:
+                                type: string
+                                nullable: true
+                                example: "Rich tomato cashew curry with paneer cubes"
+                              base_price_paise:
+                                $ref: "#/components/schemas/PaiseAmount"
+                                description: Base price in integer paise. Not tax-inclusive; CGST/SGST added only when tax enabled.
+                              is_available:
+                                type: boolean
+                                example: true
+                              modifier_groups:
+                                type: array
+                                description: SP-21 active assigned reusable modifier groups and active options (display_order ASC, name ASC).
+                                items:
+                                  type: object
+                                  required:
+                                    - id
+                                    - name
+                                    - selection_mode
+                                    - min_selections
+                                    - max_selections
+                                    - is_required
+                                    - display_order
+                                    - options
+                                  properties:
+                                    id:
+                                      type: string
+                                      format: uuid
+                                    name:
+                                      type: string
+                                    description:
+                                      type: string
+                                      nullable: true
+                                    selection_mode:
+                                      type: string
+                                      enum: [SINGLE, MULTIPLE]
+                                    min_selections:
+                                      type: integer
+                                      minimum: 0
+                                    max_selections:
+                                      type: integer
+                                      minimum: 1
+                                    is_required:
+                                      type: boolean
+                                    display_order:
+                                      type: integer
+                                    options:
+                                      type: array
+                                      items:
+                                        type: object
+                                        required: [id, name, price_paise, max_quantity_per_item, display_order]
+                                        properties:
+                                          id:
+                                            type: string
+                                            format: uuid
+                                          name:
+                                            type: string
+                                          description:
+                                            type: string
+                                            nullable: true
+                                          price_paise:
+                                            type: integer
+                                            minimum: 0
+                                            maximum: 1000000
+                                          max_quantity_per_item:
+                                            type: integer
+                                            minimum: 1
+                                            maximum: 20
+                                          display_order:
+                                            type: integer
+        "401":
+          description: Missing, invalid, or expired guest session token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /customer/v1/orders:
+    post:
+      tags:
+        - orders
+      summary: Submit customer order
+      description: |
+        Submits a new customer order for the authenticated guest session.
+        Idempotent operation requiring an Idempotency-Key header.
+        Pending dine-in orders have status `AwaitingStaffAcceptance`, `daily_order_number: null`, `bill_id: null`, and `session_id: null`.
+        All amounts are calculated server-side in integer paise. Item names and base prices are immutably snapshotted at placement.
+      operationId: submitOrder
+      security:
+        - GuestSessionToken: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Unique idempotency key (UUID or client-generated token)
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                customer_notes:
+                  type: string
+                  nullable: true
+                  maxLength: 500
+                  example: "Medium spicy"
+                items:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [item_id, quantity]
+                    properties:
+                      item_id:
+                        type: string
+                        format: uuid
+                      quantity:
+                        type: integer
+                        minimum: 1
+                        maximum: 99
+                        example: 2
+                      notes:
+                        type: string
+                        nullable: true
+                        maxLength: 250
+      responses:
+        "201":
+          description: Order submitted successfully. Status is AwaitingStaffAcceptance.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerOrderResponse"
+        "400":
+          description: Validation error or invalid payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Missing, invalid, or expired guest session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Idempotency conflict (same key with conflicting payload)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Unprocessable entity (e.g. item sold out or ordering paused)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /customer/v1/orders/pay-first:
+    post:
+      summary: Place a pay-first QR order
+      description: Submits a customer pay-first order with status AwaitingPayment and no session/bill allocation.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, outlet_id, context_id, items]
+              properties:
+                tenant_id:
+                  type: string
+                  format: uuid
+                outlet_id:
+                  type: string
+                  format: uuid
+                context_id:
+                  type: string
+                  format: uuid
+                guest_session_id:
+                  type: string
+                  format: uuid
+                  nullable: true
+                customer_notes:
+                  type: string
+                  nullable: true
+                items:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [item_id, quantity]
+                    properties:
+                      item_id:
+                        type: string
+                        format: uuid
+                      quantity:
+                        type: integer
+                        minimum: 1
+                        maximum: 99
+                      notes:
+                        type: string
+                        nullable: true
+      responses:
+        "201":
+          description: Pay-first order placed successfully in AwaitingPayment status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PayFirstOrderResponse"
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /customer/v1/orders/{id}/payment-intent:
+    post:
+      summary: Initiate payment intent and start Q-020 3-minute payment hold
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, outlet_id]
+              properties:
+                tenant_id:
+                  type: string
+                  format: uuid
+                outlet_id:
+                  type: string
+                  format: uuid
+                payment_method:
+                  type: string
+                  enum: [UPI, Card]
+                  default: UPI
+                provider:
+                  type: string
+      responses:
+        "200":
+          description: Payment intent created and hold started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentIntentResponse"
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Order not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Invalid order state, expired order, or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /customer/v1/orders/{id}/processing-heartbeat:
+    post:
+      summary: Provider confirms processing heartbeat (Q-020 single 3-minute extension; restricted to verified webhook)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: x-provider-signature
+          in: header
+          required: true
+          description: HMAC-SHA256 signature of request payload
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, outlet_id, provider_intent_id]
+              properties:
+                tenant_id:
+                  type: string
+                  format: uuid
+                outlet_id:
+                  type: string
+                  format: uuid
+                provider_intent_id:
+                  type: string
+      responses:
+        "200":
+          description: Hold extension evaluated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProcessingHeartbeatResponse"
+        "401":
+          description: Invalid webhook signature
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Customer-initiated heartbeat prohibited
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /customer/v1/orders/{id}:
+    get:
+      summary: Customer order status retrieval and live kitchen tracking
+      description: Retrieve order status, preparation timeline, and financial breakdown using the unguessable Order ID capability token.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: High-entropy, cryptographically unguessable Order ID capability token (e.g. ord-UUIDv4). Sequential daily order numbers (such as #005) are prohibited.
+          schema:
+            type: string
+        - name: x-tracking-token
+          in: header
+          required: false
+          description: Optional tracking token. Note that query parameter transport is prohibited to prevent URL leakage.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Live order status snapshot and timeline
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [order]
+                properties:
+                  order:
+                    $ref: "#/components/schemas/CustomerOrderResponse"
+        "400":
+          description: Invalid order ID format (e.g. sequential number entered) or prohibited URL token transport
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Order not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /customer/v1/orders/{id}/hold-status:
+    get:
+      summary: Query authoritative hold status and timer using database time
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: tenant_id
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: outlet_id
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: x-tracking-token
+          in: header
+          required: false
+          description: Tracking token returned upon pay-first order placement (or passed as Authorization Bearer header). Query parameter transport is prohibited to prevent URL leakage.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Current order hold status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HoldStatusResponse"
+        "400":
+          description: Missing query parameters or prohibited URL token transport
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Missing or invalid tracking token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Order not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /customer/v1/payments/callback:
+    post:
+      summary: Payment provider webhook callback for captured money
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: x-provider-signature
+          in: header
+          required: true
+          description: HMAC-SHA256 signature of raw webhook payload
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, outlet_id, order_id, provider_intent_id, provider_capture_id, amount_paise, payment_method]
+              properties:
+                tenant_id:
+                  type: string
+                  format: uuid
+                outlet_id:
+                  type: string
+                  format: uuid
+                order_id:
+                  type: string
+                  format: uuid
+                provider_intent_id:
+                  type: string
+                provider_capture_id:
+                  type: string
+                provider_reference:
+                  type: string
+                  nullable: true
+                amount_paise:
+                  type: integer
+                currency:
+                  type: string
+                  enum: [INR]
+                payment_method:
+                  type: string
+                  enum: [UPI, Card, Cash]
+      responses:
+        "200":
+          description: Callback processed successfully
+
+  /customer/v1/payments/refund-callback:
+    post:
+      summary: Payment provider webhook callback for asynchronous refund confirmation or failure
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+        - name: x-provider-signature
+          in: header
+          required: true
+          description: HMAC-SHA256 signature of raw webhook payload
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, outlet_id, order_id, provider_refund_id, status]
+              properties:
+                tenant_id:
+                  type: string
+                  format: uuid
+                outlet_id:
+                  type: string
+                  format: uuid
+                order_id:
+                  type: string
+                  format: uuid
+                provider_refund_id:
+                  type: string
+                status:
+                  type: string
+                  enum: [Confirmed, Failed]
+                error_message:
+                  type: string
+                  nullable: true
+      responses:
+        "200":
+          description: Refund callback processed successfully

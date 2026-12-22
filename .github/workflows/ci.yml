@@ -1,0 +1,357 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# ASSO QR Order — CI Pipeline
+#
+# STATUS: Proposed template. GitHub Actions is the proposed CI choice pending
+# confirmation of the repository hosting platform (VG-03, Q-061).
+# This file must be reviewed and enabled only after:
+#   1. Repository hosting is confirmed.
+#   2. The CI platform is approved in the hosting/deployment ADR (ADR-0003,
+#      not yet created — requires VG-03 to pass first).
+#
+# PHASE 0 ACTIVE CHECKS:
+#   The jobs below run only checks that can genuinely pass against the files
+#   that exist in Phase 0 (documentation, config, OpenAPI skeletons, templates).
+#   No placeholder tests are used. No jobs are defined that would fail because
+#   application code or test suites do not yet exist.
+#
+# FUTURE GATES (documented, not yet active):
+#   See "Future CI gates" section at the bottom of this file.
+#   Each future gate is documented with the condition that activates it.
+# ─────────────────────────────────────────────────────────────────────────────
+
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ───────────────────────────────────────────────────────────────────────────
+  # Job: validate-docs
+  #
+  # Validates that all YAML and JSON files committed to the repository are
+  # syntactically valid. Uses Python (pre-installed on ubuntu-latest) so that
+  # no npm/pnpm install step is required in Phase 0.
+  #
+  # This check is genuine and will fail if any OpenAPI skeleton, workflow file,
+  # or JSON config file is malformed.
+  # ───────────────────────────────────────────────────────────────────────────
+  validate-docs:
+    name: Validate YAML and JSON syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate YAML files (OpenAPI skeletons, workflow, pnpm-workspace)
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import yaml, sys, pathlib, json
+
+          errors = []
+
+          # Validate YAML files
+          yaml_files = [
+            "docs/openapi/customer-v1.yaml",
+            "docs/openapi/staff-v1.yaml",
+            "docs/openapi/platform-v1.yaml",
+            "pnpm-workspace.yaml",
+            "pnpm-lock.yaml",
+            ".github/workflows/ci.yml",
+          ]
+          for f in yaml_files:
+            p = pathlib.Path(f)
+            if not p.exists():
+              errors.append(f"MISSING: {f}")
+              continue
+            try:
+              with open(p) as fh:
+                yaml.safe_load(fh)
+              print(f"  OK  {f}")
+            except yaml.YAMLError as e:
+              errors.append(f"YAML ERROR in {f}: {e}")
+
+          # Validate JSON files
+          json_files = [
+            "package.json",
+            ".prettierrc.json",
+            "turbo.json",
+            "tsconfig.base.json",
+          ]
+          for f in json_files:
+            p = pathlib.Path(f)
+            if not p.exists():
+              errors.append(f"MISSING: {f}")
+              continue
+            try:
+              with open(p) as fh:
+                content = fh.read()
+                if f == "tsconfig.base.json":
+                  import re
+                  content = re.sub(r'^\s*//.*$', '', content, flags=re.MULTILINE)
+                json.loads(content)
+              print(f"  OK  {f}")
+            except json.JSONDecodeError as e:
+              errors.append(f"JSON ERROR in {f}: {e}")
+
+          if errors:
+            print("\nFailed:")
+            for err in errors:
+              print(f"  {err}", file=sys.stderr)
+            sys.exit(1)
+
+          print(f"\nAll {len(yaml_files) + len(json_files)} files are syntactically valid.")
+          EOF
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # Job: required-files
+  #
+  # Verifies that all Phase 0 foundation files are present. This fails if a
+  # required file is accidentally deleted or moved.
+  # ───────────────────────────────────────────────────────────────────────────
+  required-files:
+    name: Verify required Phase 0 files exist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for required files
+        run: |
+          set -euo pipefail
+          missing=0
+
+          check() {
+            if [ -f "$1" ]; then
+              echo "  OK  $1"
+            else
+              echo "  MISSING  $1" >&2
+              missing=$((missing + 1))
+            fi
+          }
+
+          echo "=== Agent rules ==="
+          check ".agents/rules/AGENTS.md"
+          check ".agents/rules/project-guardrails.md"
+
+          echo "=== Tooling config ==="
+          check ".gitignore"
+          check ".editorconfig"
+          check ".prettierrc.json"
+          check ".eslintrc.cjs"
+          check "package.json"
+          check "pnpm-workspace.yaml"
+          check "pnpm-lock.yaml"
+          check "turbo.json"
+          check "tsconfig.base.json"
+
+          echo "=== ADRs ==="
+          check "docs/adr/0000-adr-template.md"
+          check "docs/adr/0001-stack-direction.md"
+
+          echo "=== Decision registers ==="
+          check "docs/decisions/decision-status-register.md"
+          check "docs/decisions/open-questions-register.md"
+          check "docs/decisions/readiness-report.md"
+          check "docs/decisions/validation-exercises.md"
+
+          echo "=== OpenAPI skeletons ==="
+          check "docs/openapi/customer-v1.yaml"
+          check "docs/openapi/staff-v1.yaml"
+          check "docs/openapi/platform-v1.yaml"
+
+          echo "=== Observability ==="
+          check "docs/observability/observability-baseline.md"
+
+          echo "=== Environment templates ==="
+          check "infra/env-templates/.env.api.template"
+          check "infra/env-templates/.env.web.template"
+          check "infra/env-templates/.env.worker.template"
+          check "infra/env-templates/secret-handling-rules.md"
+
+          echo "=== Reference documents (must not be modified) ==="
+          check "docs/reference/ASSO_QR_Order_Project_Blueprint_v0.2.md"
+          check "docs/reference/ASSO_QR_Order_Decision_Register_and_State_Diagrams_v0.7.md"
+          check "docs/reference/ASSO_QR_Order_Consolidated_Decision_Pack_v0.2.md"
+          check "docs/reference/ASSO_QR_Order_PRD_v1_Draft.md"
+
+          if [ "$missing" -gt 0 ]; then
+            echo ""
+            echo "$missing required file(s) are missing. See errors above." >&2
+            exit 1
+          fi
+          echo ""
+          echo "All required files present."
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # Job: scan-secrets
+  #
+  # Scans committed files for patterns that indicate real secrets were
+  # accidentally committed. This is a best-effort grep-based check; it does not
+  # replace a dedicated secret-scanning tool (to be adopted with VG-03).
+  #
+  # The check verifies:
+  #   1. "CHANGE_ME" appears ONLY in template files (infra/env-templates/).
+  #      If it appears anywhere else, a template instruction leaked into code.
+  #   2. No file outside infra/env-templates/ contains a postgresql:// connection
+  #      string with an actual password (patterns like postgresql://user:password@).
+  # ───────────────────────────────────────────────────────────────────────────
+  scan-secrets:
+    name: Scan for accidentally committed secrets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check CHANGE_ME is only in env-templates
+        run: |
+          set -euo pipefail
+          # Find CHANGE_ME in any file that is NOT under infra/env-templates/
+          # and NOT in node_modules.
+          leaks=$(grep -r --include="*.md" --include="*.yaml" --include="*.yml" \
+                          --include="*.json" --include="*.cjs" --include="*.ts" \
+                          --include="*.tsx" --include="*.js" \
+                  "CHANGE_ME" . \
+                  --exclude-dir=node_modules \
+                  --exclude-dir=".git" \
+                  | grep -v "^./infra/env-templates/" \
+                  | grep -v "^./.github/workflows/ci.yml" \
+                  | grep -v "^./.agents/rules/" || true)
+
+          if [ -n "$leaks" ]; then
+            echo "ERROR: 'CHANGE_ME' placeholder found outside infra/env-templates/:" >&2
+            echo "$leaks" >&2
+            echo "" >&2
+            echo "Either a template file leaked into the wrong location, or a real" >&2
+            echo "placeholder was not replaced before committing." >&2
+            exit 1
+          fi
+          echo "OK: CHANGE_ME appears only in infra/env-templates/ as expected."
+
+      - name: Check for postgresql:// connection strings with passwords
+        run: |
+          set -euo pipefail
+          # Grep for postgresql://user:SOMETHING@ where SOMETHING is not
+          # "CHANGE_ME" (which is the allowed placeholder form).
+          # This catches accidentally committed real passwords in postgres URLs.
+          leaked=$(grep -rn \
+                   --include="*.ts" --include="*.js" --include="*.json" \
+                   --include="*.yaml" --include="*.yml" --include="*.md" \
+                   "postgresql://[^:]*:[^C][^H][^A][^N][^G][^E]" . \
+                   --exclude-dir=node_modules \
+                   --exclude-dir=".git" \
+                   | grep -v "^./infra/env-templates/" \
+                   | grep -v "^./docs/reference/" \
+                   | grep -v ".github/workflows/ci.yml" \
+                   || true)
+
+          if [ -n "$leaked" ]; then
+            echo "ERROR: A postgresql:// URL with a non-placeholder password was found:" >&2
+            echo "$leaked" >&2
+            exit 1
+          fi
+          echo "OK: No postgresql:// URLs with real passwords found outside templates."
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # CI gate — all Phase 0 jobs must pass
+  # ───────────────────────────────────────────────────────────────────────────
+  ci-gate:
+    name: CI Gate (Phase 0)
+    runs-on: ubuntu-latest
+    needs: [validate-docs, required-files, scan-secrets]
+    if: always()
+    steps:
+      - name: Evaluate job results
+        run: |
+          results='${{ toJSON(needs) }}'
+          echo "Job results: $results"
+          failed=$(echo "$results" | python3 -c "
+          import json, sys
+          d = json.load(sys.stdin)
+          failed = [k for k, v in d.items() if v['result'] != 'success']
+          if failed:
+              print('FAILED: ' + ', '.join(failed))
+              sys.exit(1)
+          print('All jobs passed.')
+          ")
+          echo "$failed"
+
+# =============================================================================
+# FUTURE CI GATES — NOT YET ACTIVE
+# =============================================================================
+# The following jobs are documented here but NOT defined as active workflow jobs.
+# Each gate is activated when the stated precondition is met by adding it to the
+# `needs:` list of the ci-gate job and implementing the job body.
+#
+# ─── Gate: Prettier format check ────────────────────────────────────────────
+# Precondition: pnpm-lock.yaml has been committed (first `pnpm install` run).
+# Activation: Add job that runs `pnpm install --frozen-lockfile && pnpm format:check`.
+# Command: pnpm format:check
+#
+# ─── Gate: ESLint (including architecture boundary check) ───────────────────
+# Precondition: Application source files exist (apps/web, services/api).
+#               pnpm-lock.yaml has been committed.
+# Activation: Add job that runs `pnpm lint --max-warnings 0`.
+# Notes: The import/no-restricted-paths rule in .eslintrc.cjs enforces that
+#        apps/web cannot import from services/api. This rule is verified by
+#        the lint job once application files exist.
+# Command: pnpm lint
+#
+# ─── Gate: TypeScript type-check ────────────────────────────────────────────
+# Precondition: Application source files and package-level tsconfig.json files
+#               exist. pnpm-lock.yaml committed.
+# Activation: Add job that runs `pnpm type-check`.
+# Command: pnpm type-check (runs tsc --noEmit across all packages via Turborepo)
+#
+# ─── Gate: Unit tests (domain logic, no database) ───────────────────────────
+# Precondition: Domain logic files and co-located *.test.ts files exist under
+#               services/api/src/domain/.
+# Activation: Add job that runs `pnpm test`.
+# Notes: Unit tests must run without a database. Only pure domain logic belongs
+#        here. Tests that require the database go in the integration gate.
+# Command: pnpm test
+#
+# ─── Gate: Integration tests (real PostgreSQL required) ─────────────────────
+# Precondition: Integration test files exist in tests/integration/.
+#               Database schema (migrations) have been written and reviewed.
+#               VG-01 (Supabase/database model) and VG-02 (Drizzle) have passed.
+# Activation: Add job with a postgres:16 service container.
+# IMPORTANT: Integration tests MUST run against real PostgreSQL (not SQLite,
+#            not in-memory). Required invariants per AGENTS.md §6:
+#            - Concurrent state transitions (order expiry vs accept/reject/cancel)
+#            - Idempotency (duplicate order submission, duplicate payment)
+#            - Tenant isolation (cross-tenant reads/writes return 0 rows)
+#            - Payment-status formula (T and N derived values)
+#            - Payment gate (partial payment alone does not release)
+#            - Hold + partial payment (needs_manager_resolution, expiry suspended)
+# Command: pnpm test:integration
+# Service: postgres:16 container
+#
+# ─── Gate: End-to-end tests ─────────────────────────────────────────────────
+# Precondition: A complete vertical slice is deployed to a staging environment.
+#               E2E test files exist in tests/e2e/.
+# Activation: Add job that installs Playwright and runs against staging.
+# Notes: E2E tests must cover the full path from QR scan to KDS update.
+#        They run against a deployed staging environment, not localhost.
+# Command: pnpm --filter e2e test (or equivalent)
+#
+# ─── Gate: Load and soak tests ───────────────────────────────────────────────
+# Precondition: A reference workload is approved (Q-060, DEC-030).
+#               NFR targets are approved by the product owner.
+#               Load test scenarios exist in tests/load/.
+# Activation: Manual trigger or on-demand; not part of every PR.
+# Notes: Load tests report against approved targets (to be defined). A build
+#        should not declare production readiness based on unit tests alone.
+# Command: Manual / k6 run tests/load/
+#
+# ─── Gate: OpenAPI spec validation (beyond syntax) ──────────────────────────
+# Precondition: Endpoints are added to the OpenAPI specs.
+# Activation: Add a job using a tool such as `@redocly/cli lint` or `swagger-cli`.
+# Notes: Phase 0 skeletons have paths: {} (empty). Full validation is meaningful
+#        only once endpoint definitions are added.
+# Command: npx @redocly/cli lint docs/openapi/*.yaml (or equivalent)
+# =============================================================================

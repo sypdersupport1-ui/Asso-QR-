@@ -1,0 +1,125 @@
+openapi: "3.1.0"
+
+info:
+  title: ASSO QR Order — Platform Administration API
+  version: "1.0.0-draft"
+  description: |
+    **Status:** Draft skeleton — no endpoints implemented.
+
+    The Platform Administration API is used exclusively by authorized ASSO platform
+    operators to manage tenant provisioning, approval, suspension, and support actions.
+
+    ## Client generation
+    The TypeScript web client in `packages/api-client/` is **generated** from this
+    OpenAPI spec, not written by hand. Any future platform management client must generate
+    or implement its own client from this same spec. Generated files are build artifacts
+    regenerated when this spec changes.
+
+    ## Audience
+    Platform operators / Super Admins only. This is a distinct, highly restricted
+    audience from both the Customer API and the Staff API.
+
+    ## Access requirements (Blueprint v0.2 §2 — non-negotiable)
+    - Mandatory MFA for all platform operators.
+    - Separate hostname from customer and staff APIs (while keeping backend deployment
+      simple initially). Separate hostnames do not replace backend authorization.
+    - All actions must be audited: actor, action, target tenant, timestamp, reason.
+    - No unrestricted impersonation of tenant staff in v1.
+
+    ## Versioning
+    All paths are prefixed with `/platform/v1/`. Breaking changes require a new version prefix.
+
+    ## Authentication
+    Platform operator tokens are distinct from staff session tokens and customer guest tokens.
+    They require MFA and carry platform-scope claims verified server-side.
+
+    ## Blocked endpoint categories
+    - Tenant activation lifecycle details (blocked: B-03, DEC-029, Q-040)
+    - Subscription billing operations (out of scope for v1; TEN-007 Later/TBD)
+    - Full support/impersonation capability (blocked: Q-043)
+    - Abuse moderation controls (blocked: Q-041)
+    - Tax document override operations (blocked: B-01)
+
+  contact:
+    name: ASSO QR Order — Product Owner
+  license:
+    name: Proprietary
+
+servers:
+  - url: "https://platform.example.com/platform/v1"
+    description: >
+      Placeholder — production hostname not yet selected.
+      Platform admin must use a separate hostname from customer and staff APIs.
+      Replace with approved hostname from ADR-0003 (hosting) once VG-03 passes.
+  - url: "http://localhost:3002/platform/v1"
+    description: Local development
+
+tags:
+  - name: tenant-management
+    description: Tenant provisioning, approval, suspension, and recovery
+  - name: operator-auth
+    description: Platform operator authentication and MFA
+
+components:
+  securitySchemes:
+    PlatformOperatorToken:
+      type: http
+      scheme: bearer
+      description: >
+        Bearer token for platform operators. Requires MFA.
+        Distinct audience from StaffSessionToken and GuestSessionToken.
+        Must carry platform-scope claims verified server-side.
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error, trace_id]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+        trace_id:
+          type: string
+
+    PlatformAuditRecord:
+      type: object
+      required: [operator_id, action, target_tenant_id, timestamp]
+      description: >
+        All platform operator actions must generate an audit record.
+        The record is immutable after creation.
+      properties:
+        operator_id:
+          type: string
+          description: Platform operator's identity
+        action:
+          type: string
+          description: Machine-readable action code (e.g. tenant_approved, tenant_suspended)
+        target_tenant_id:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        reason:
+          type: string
+          description: Required for suspend/reject/force-close actions
+        previous_state:
+          type: string
+          description: Tenant state before the action
+        new_state:
+          type: string
+          description: Tenant state after the action
+
+paths: {}
+# Endpoints will be added once the following are resolved:
+#   Tenant lifecycle/activation: B-03, DEC-029, Q-040
+#   Platform admin scope and support actions: Q-043, B-02
+#   MFA mechanism: DEC-025, VG-01
+#   Abuse controls: Q-041
