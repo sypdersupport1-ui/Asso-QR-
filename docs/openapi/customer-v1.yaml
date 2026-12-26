@@ -292,6 +292,23 @@ components:
           $ref: "#/components/schemas/PaiseAmount"
           description: 0 in initial development slice (tax disabled).
           example: 0
+        screen_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Cinema screen ID when order was placed via universal cinema seat delivery.
+        screen_label:
+          type: string
+          nullable: true
+          description: Cinema screen label (e.g. "Screen 1").
+        seat_number:
+          type: string
+          nullable: true
+          description: Normalized cinema seat number (e.g. "A5").
+        fulfillment_mode:
+          type: string
+          nullable: true
+          description: Fulfillment mode (e.g. "SeatDelivery" for cinema orders).
         tax_breakdown:
           $ref: "#/components/schemas/TaxBreakdown"
         total_paise:
@@ -511,6 +528,141 @@ components:
 
 # ─── Paths ───────────────────────────────────────────────────────────────────
 paths:
+  /customer/v1/universal/cinemas:
+    get:
+      tags:
+        - universal-cinema
+      summary: List active universal cinema outlets and screens
+      operationId: listUniversalCinemas
+      security: []
+      responses:
+        "200":
+          description: Active cinema outlets opted into universal QR ordering and their active screens
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cinemas]
+                properties:
+                  cinemas:
+                    type: array
+                    items:
+                      type: object
+                      required: [tenant_id, tenant_name, outlet_id, outlet_name, currency, screens]
+                      properties:
+                        tenant_id:
+                          type: string
+                          format: uuid
+                        tenant_name:
+                          type: string
+                        outlet_id:
+                          type: string
+                          format: uuid
+                        outlet_name:
+                          type: string
+                        currency:
+                          type: string
+                        screens:
+                          type: array
+                          items:
+                            type: object
+                            required: [id, screen_code, screen_label]
+                            properties:
+                              id:
+                                type: string
+                                format: uuid
+                              screen_code:
+                                type: string
+                              screen_label:
+                                type: string
+
+  /customer/v1/universal/session:
+    post:
+      tags:
+        - universal-cinema
+      summary: Create or reuse a destination-bound universal cinema guest session
+      operationId: createUniversalCinemaSession
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, outlet_id, screen_id, seat_number]
+              properties:
+                tenant_id:
+                  type: string
+                  format: uuid
+                outlet_id:
+                  type: string
+                  format: uuid
+                screen_id:
+                  type: string
+                  format: uuid
+                seat_number:
+                  type: string
+                  example: "A5"
+      responses:
+        "200":
+          description: Destination validated and HttpOnly guest session cookie issued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [business, outlet, service_context, destination, session_reused]
+                properties:
+                  business:
+                    type: object
+                    required: [id, name]
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      name:
+                        type: string
+                  outlet:
+                    type: object
+                    required: [id, name, currency]
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      name:
+                        type: string
+                      currency:
+                        type: string
+                  service_context:
+                    type: object
+                    required: [id, type, uses_table_session, context_generation]
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      type:
+                        type: string
+                      uses_table_session:
+                        type: boolean
+                      context_generation:
+                        type: integer
+                  destination:
+                    type: object
+                    required: [screen_id, screen_code, screen_label, seat_number, fulfillment_mode]
+                    properties:
+                      screen_id:
+                        type: string
+                        format: uuid
+                      screen_code:
+                        type: string
+                      screen_label:
+                        type: string
+                      seat_number:
+                        type: string
+                      fulfillment_mode:
+                        type: string
+                  session_reused:
+                    type: boolean
+
   /customer/v1/qr/{token}:
     get:
       tags:
