@@ -257,6 +257,8 @@ export async function startServer(
   }
 }
 
+export { default } from './vercel.ts';
+
 // Direct invocation check (safe with relative paths and spaces in workspace path)
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const port = parseInt(process.env.PORT || '3001', 10);

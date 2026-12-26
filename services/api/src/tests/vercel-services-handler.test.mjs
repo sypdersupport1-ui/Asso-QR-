@@ -164,25 +164,10 @@ describe('Vercel Services configuration and Fastify serverless handler', () => {
     }
   });
 
-  it('defines valid root vercel.json Services routing without capturing Next.js pages', () => {
-    const config = JSON.parse(fs.readFileSync(path.resolve('vercel.json'), 'utf8'));
-    assert.equal(config.services.web.root, 'apps/web');
-    assert.equal(config.services.web.framework, 'nextjs');
-    assert.equal(config.services.api.root, 'services/api');
-    assert.equal(config.services.api.runtime, 'node');
-    assert.equal(config.services.api.entrypoint, 'src/vercel.ts');
-    assert.equal(config.services.api.maxDuration, undefined);
-    assert.equal(config.services.api.functions['src/vercel.ts'].maxDuration, 30);
-
-    const sources = config.rewrites.map((r) => [r.source, r.destination.service]);
-    assert.deepEqual(sources, [
-      ['/health', 'api'],
-      ['/healthz', 'api'],
-      ['/customer/v1/(.*)', 'api'],
-      ['/staff/v1/(.*)', 'api'],
-      ['/admin/v1/(.*)', 'api'],
-      ['/(.*)', 'web'],
-    ]);
+  it('defines valid split-project services/api/vercel.json without root Vercel Services conflict', () => {
+    assert.equal(fs.existsSync(path.resolve('vercel.json')), false, 'Root vercel.json must not exist in split-project mode');
+    const config = JSON.parse(fs.readFileSync(path.resolve('services/api/vercel.json'), 'utf8'));
+    assert.equal(config.functions['src/server.ts'].maxDuration, 30);
   });
 
   it('resets cached serverPromise if initialization fails so subsequent calls can recover', async () => {
