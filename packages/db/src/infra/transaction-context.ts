@@ -23,6 +23,14 @@ import type { PgliteDatabase } from 'drizzle-orm/pglite';
  *    authentication, authorization, or secret management.
  */
 
+export interface DynamicRoleAssignment {
+  roleTemplateId: string;
+  roleName: string;
+  roleType: string;
+  isSystemTemplate: boolean;
+  outletId: string | null;
+}
+
 export interface StaffPrincipal {
   userId: string;
   tenantId: string;
@@ -31,6 +39,69 @@ export interface StaffPrincipal {
   email: string;
   supabaseUserId?: string;
   sessionId?: string;
+  roles?: string[];
+  dynamicRoleAssignments?: DynamicRoleAssignment[];
+}
+
+/**
+ * Loads active, non-revoked, enabled dynamic role assignments for an authenticated staff user
+ * within their verified tenant.
+ */
+async function loadActiveDynamicRoleAssignments(
+  tx: any,
+  tenantId: string,
+  staffUserId: string,
+): Promise<{ roles: string[]; dynamicRoleAssignments: DynamicRoleAssignment[] }> {
+  const regRes: any = await tx.execute(sql`SELECT to_regclass('staff_role_assignments') AS reg`);
+  if (!Boolean((regRes.rows || regRes)[0]?.reg)) {
+    return { roles: [], dynamicRoleAssignments: [] };
+  }
+
+  const res: any = await tx.execute(sql`
+    SELECT
+      sra."role_template_id",
+      sra."outlet_id",
+      rt."role_name",
+      rt."role_type",
+      rt."is_system_template"
+    FROM "staff_role_assignments" sra
+    INNER JOIN "role_templates" rt
+      ON rt."tenant_id" = sra."tenant_id"
+     AND rt."id" = sra."role_template_id"
+    WHERE sra."tenant_id" = ${tenantId}::uuid
+      AND sra."staff_user_id" = ${staffUserId}::uuid
+      AND sra."status" = 'active'
+      AND sra."revoked_at" IS NULL
+      AND rt."is_enabled" = true
+    ORDER BY rt."role_name" ASC
+  `);
+
+  const rows = res.rows || res;
+  const dynamicRoleAssignments: DynamicRoleAssignment[] = rows.map((r: any) => ({
+    roleTemplateId: r.role_template_id,
+    roleName: r.role_name,
+    roleType: r.role_type,
+    isSystemTemplate: Boolean(r.is_system_template),
+    outletId: r.outlet_id ?? null,
+  }));
+
+  // Only tenant-wide assignments (outletId === null) populate principal.roles;
+  // BusinessOwner additionally requires isSystemTemplate === true.
+  const roles = Array.from(
+    new Set(
+      dynamicRoleAssignments
+        .filter((a) => {
+          if (a.outletId !== null) return false;
+          if (a.roleName === 'BusinessOwner' || a.roleName === 'Business Owner') {
+            return a.isSystemTemplate === true;
+          }
+          return true;
+        })
+        .map((a) => a.roleName),
+    ),
+  );
+
+  return { roles, dynamicRoleAssignments };
 }
 
 export interface QrBootstrapResult {
@@ -515,6 +586,12 @@ export async function withStaffAuthResolutionTransaction(
       };
     }
 
+    const { roles, dynamicRoleAssignments } = await loadActiveDynamicRoleAssignments(
+      tx,
+      staffUser.tenant_id,
+      staffUser.id,
+    );
+
     const principal: StaffPrincipal = {
       userId: staffUser.id,
       tenantId: staffUser.tenant_id,
@@ -523,6 +600,8 @@ export async function withStaffAuthResolutionTransaction(
       email: staffUser.email,
       supabaseUserId: staffUser.supabase_user_id,
       sessionId: sessionRecord.id,
+      roles,
+      dynamicRoleAssignments,
     };
 
     return { principal, session: sessionRecord };
@@ -765,6 +844,12 @@ export async function withStaffCookieAuthResolutionTransaction(
       sessionRecord.lastActivityAt = effectiveNow;
     }
 
+    const { roles, dynamicRoleAssignments } = await loadActiveDynamicRoleAssignments(
+      tx,
+      staffUser.tenant_id,
+      staffUser.id,
+    );
+
     const principal: StaffPrincipal = {
       userId: staffUser.id,
       tenantId: staffUser.tenant_id,
@@ -773,6 +858,8 @@ export async function withStaffCookieAuthResolutionTransaction(
       email: staffUser.email,
       supabaseUserId: staffUser.supabase_user_id,
       sessionId: sessionRecord.id,
+      roles,
+      dynamicRoleAssignments,
     };
 
     return { principal, session: sessionRecord };
@@ -1139,6 +1226,10 @@ export interface GuestSessionContext {
   contextGeneration: number;
   contextLabel: string;
   contextType: string;
+  screenId?: string | null | undefined;
+  screenLabel?: string | null | undefined;
+  seatNumber?: string | null | undefined;
+  fulfillmentMode?: string | null | undefined;
   expiresAt: Date;
   lastActivityAt?: Date | undefined;
   absoluteExpiresAt?: Date | undefined;
@@ -1150,6 +1241,10 @@ export interface CreateGuestSessionParams {
   contextId: string;
   contextGeneration: number;
   lifetimeSeconds?: number;
+  screenId?: string | null | undefined;
+  screenLabel?: string | null | undefined;
+  seatNumber?: string | null | undefined;
+  fulfillmentMode?: string | null | undefined;
 }
 
 export interface CreatedGuestSessionResult {
@@ -1160,6 +1255,10 @@ export interface CreatedGuestSessionResult {
     outletId: string;
     contextId: string;
     contextGeneration: number;
+    screenId?: string | null | undefined;
+    screenLabel?: string | null | undefined;
+    seatNumber?: string | null | undefined;
+    fulfillmentMode?: string | null | undefined;
     tokenHash: string;
     expiresAt: Date;
     lastActivityAt?: Date | undefined;
@@ -1183,11 +1282,24 @@ export async function createGuestSessionTransaction(
   db: AnyDrizzleDb,
   params: CreateGuestSessionParams,
 ): Promise<CreatedGuestSessionResult> {
-  const { tenantId, outletId, contextId, contextGeneration, lifetimeSeconds } = params;
+  const {
+    tenantId,
+    outletId,
+    contextId,
+    contextGeneration,
+    lifetimeSeconds,
+    screenId = null,
+    screenLabel = null,
+    seatNumber = null,
+    fulfillmentMode = null,
+  } = params;
   const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
   if (!UUID_REGEX.test(tenantId) || !UUID_REGEX.test(outletId) || !UUID_REGEX.test(contextId)) {
     throw new Error('GuestSessionError: tenantId, outletId, and contextId must be valid UUIDs');
+  }
+  if (screenId && !UUID_REGEX.test(screenId)) {
+    throw new Error('GuestSessionError: screenId must be a valid UUID');
   }
 
   // 256-bit CSPRNG token (64 hex characters)
@@ -1205,14 +1317,44 @@ export async function createGuestSessionTransaction(
   return await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`);
 
-    // Check if migration 0027 extended columns exist
+    // Check if migration 0027 / 0031 extended columns exist
     const hasColRes: any = await tx.execute(
-      sql`SELECT 1 FROM pg_attribute WHERE attrelid = 'guest_sessions'::regclass AND attname = 'absolute_expires_at' AND NOT attisdropped`,
+      sql`SELECT attname FROM pg_attribute WHERE attrelid = 'guest_sessions'::regclass AND attname IN ('absolute_expires_at', 'screen_id') AND NOT attisdropped`,
     );
-    const hasExtendedCols = (hasColRes.rows || hasColRes).length > 0;
+    const colNames = new Set((hasColRes.rows || hasColRes).map((r: any) => r.attname));
+    const hasExtendedCols = colNames.has('absolute_expires_at');
+    const hasCinemaCols = colNames.has('screen_id');
 
     let insertRes: any;
-    if (hasExtendedCols) {
+    if (hasExtendedCols && hasCinemaCols) {
+      insertRes = await tx.execute(sql`
+        WITH init_ts AS (
+          SELECT statement_timestamp() AS now_ts
+        )
+        INSERT INTO "guest_sessions" (
+          "id", "tenant_id", "outlet_id", "context_id", "context_generation",
+          "screen_id", "screen_label", "seat_number", "fulfillment_mode",
+          "token_hash", "expires_at", "last_activity_at", "absolute_expires_at", "created_at"
+        )
+        SELECT
+          gen_random_uuid(),
+          ${tenantId}::uuid,
+          ${outletId}::uuid,
+          ${contextId}::uuid,
+          ${contextGeneration},
+          ${screenId ? sql`${screenId}::uuid` : null},
+          ${screenLabel},
+          ${seatNumber},
+          ${fulfillmentMode},
+          ${tokenHash},
+          init_ts.now_ts + (${effectiveLifetimeSec} || ' seconds')::interval,
+          init_ts.now_ts,
+          init_ts.now_ts + INTERVAL '6 hours',
+          init_ts.now_ts
+        FROM init_ts
+        RETURNING "id", "created_at", "expires_at", "last_activity_at", "absolute_expires_at"
+      `);
+    } else if (hasExtendedCols) {
       insertRes = await tx.execute(sql`
         WITH init_ts AS (
           SELECT statement_timestamp() AS now_ts
@@ -1263,6 +1405,10 @@ export async function createGuestSessionTransaction(
         outletId,
         contextId,
         contextGeneration,
+        screenId: hasCinemaCols ? screenId : null,
+        screenLabel: hasCinemaCols ? screenLabel : null,
+        seatNumber: hasCinemaCols ? seatNumber : null,
+        fulfillmentMode: hasCinemaCols ? fulfillmentMode : null,
         tokenHash,
         expiresAt: new Date(inserted.expires_at),
         lastActivityAt: inserted.last_activity_at ? new Date(inserted.last_activity_at) : undefined,
@@ -1283,7 +1429,13 @@ export async function reuseOrCreateGuestSessionTransaction(
   params: CreateGuestSessionParams,
   candidateToken?: string,
 ): Promise<CreatedGuestSessionResult> {
-  const { contextId, contextGeneration } = params;
+  const {
+    contextId,
+    contextGeneration,
+    screenId = null,
+    seatNumber = null,
+    fulfillmentMode = null,
+  } = params;
 
   if (candidateToken && typeof candidateToken === 'string' && candidateToken.trim().length > 0) {
     const trimmedToken = candidateToken.trim();
@@ -1292,23 +1444,53 @@ export async function reuseOrCreateGuestSessionTransaction(
     const reuseOutcome = await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT set_config('app.current_guest_session_token_hash', ${tokenHash}, true)`);
 
-      const sessionRes: any = await tx.execute(sql`
-        SELECT 
-          "id",
-          "tenant_id",
-          "outlet_id",
-          "context_id",
-          "context_generation",
-          "token_hash",
-          "expires_at",
-          "created_at",
-          clock_timestamp() AS "db_now"
-        FROM "guest_sessions"
-        WHERE "token_hash" = ${tokenHash}
-          AND "context_id" = ${contextId}::uuid
-          AND "context_generation" = ${contextGeneration}
-        LIMIT 1
-      `);
+      const hasCinemaColRes: any = await tx.execute(
+        sql`SELECT 1 FROM pg_attribute WHERE attrelid = 'guest_sessions'::regclass AND attname = 'screen_id' AND NOT attisdropped`,
+      );
+      const hasCinemaCols = (hasCinemaColRes.rows || hasCinemaColRes).length > 0;
+
+      const sessionRes: any = hasCinemaCols
+        ? await tx.execute(sql`
+            SELECT 
+              "id",
+              "tenant_id",
+              "outlet_id",
+              "context_id",
+              "context_generation",
+              "screen_id",
+              "screen_label",
+              "seat_number",
+              "fulfillment_mode",
+              "token_hash",
+              "expires_at",
+              "created_at",
+              clock_timestamp() AS "db_now"
+            FROM "guest_sessions"
+            WHERE "token_hash" = ${tokenHash}
+              AND "context_id" = ${contextId}::uuid
+              AND "context_generation" = ${contextGeneration}
+              AND ("screen_id" IS NOT DISTINCT FROM ${screenId ? sql`${screenId}::uuid` : null})
+              AND ("seat_number" IS NOT DISTINCT FROM ${seatNumber})
+              AND ("fulfillment_mode" IS NOT DISTINCT FROM ${fulfillmentMode})
+            LIMIT 1
+          `)
+        : await tx.execute(sql`
+            SELECT 
+              "id",
+              "tenant_id",
+              "outlet_id",
+              "context_id",
+              "context_generation",
+              "token_hash",
+              "expires_at",
+              "created_at",
+              clock_timestamp() AS "db_now"
+            FROM "guest_sessions"
+            WHERE "token_hash" = ${tokenHash}
+              AND "context_id" = ${contextId}::uuid
+              AND "context_generation" = ${contextGeneration}
+            LIMIT 1
+          `);
       const rows = sessionRes.rows || sessionRes;
       if (!rows || rows.length === 0) {
         return null;
@@ -1367,6 +1549,10 @@ export async function reuseOrCreateGuestSessionTransaction(
           outletId: row.outlet_id,
           contextId: row.context_id,
           contextGeneration: row.context_generation,
+          screenId: row.screen_id ?? null,
+          screenLabel: row.screen_label ?? null,
+          seatNumber: row.seat_number ?? null,
+          fulfillmentMode: row.fulfillment_mode ?? null,
           tokenHash: row.token_hash,
           expiresAt: new Date(Date.now() + 2 * 3600 * 1000),
           createdAt: new Date(row.created_at),
@@ -1417,11 +1603,13 @@ export async function withGuestSessionTransaction<T>(
     // Set transaction-local guest session token hash context (prepares for future RLS lookup policy)
     await tx.execute(sql`SELECT set_config('app.current_guest_session_token_hash', ${tokenHash}, true)`);
 
-    // Check if migration 0027 extended columns exist
+    // Check if migration 0027 / 0031 extended columns exist
     const hasColRes: any = await tx.execute(
-      sql`SELECT 1 FROM pg_attribute WHERE attrelid = 'guest_sessions'::regclass AND attname = 'absolute_expires_at' AND NOT attisdropped`,
+      sql`SELECT attname FROM pg_attribute WHERE attrelid = 'guest_sessions'::regclass AND attname IN ('absolute_expires_at', 'screen_id') AND NOT attisdropped`,
     );
-    const hasExtendedCols = (hasColRes.rows || hasColRes).length > 0;
+    const colNames = new Set((hasColRes.rows || hasColRes).map((r: any) => r.attname));
+    const hasExtendedCols = colNames.has('absolute_expires_at');
+    const hasCinemaCols = colNames.has('screen_id');
 
     // Step 1: Initial anonymous hash lookup on guest_sessions
     const selectSql = hasExtendedCols
@@ -1432,6 +1620,7 @@ export async function withGuestSessionTransaction<T>(
             gs."outlet_id",
             gs."context_id",
             gs."context_generation",
+            ${hasCinemaCols ? sql`gs."screen_id", gs."screen_label", gs."seat_number", gs."fulfillment_mode",` : sql``}
             gs."expires_at",
             gs."last_activity_at",
             gs."absolute_expires_at",
@@ -1448,6 +1637,7 @@ export async function withGuestSessionTransaction<T>(
             gs."outlet_id",
             gs."context_id",
             gs."context_generation",
+            ${hasCinemaCols ? sql`gs."screen_id", gs."screen_label", gs."seat_number", gs."fulfillment_mode",` : sql``}
             gs."expires_at",
             gs."created_at",
             clock_timestamp() AS "db_now"
@@ -1551,6 +1741,10 @@ export async function withGuestSessionTransaction<T>(
       contextGeneration: row.context_generation,
       contextLabel: scRow.context_label,
       contextType: scRow.context_type,
+      screenId: row.screen_id ?? null,
+      screenLabel: row.screen_label ?? null,
+      seatNumber: row.seat_number ?? null,
+      fulfillmentMode: row.fulfillment_mode ?? null,
       expiresAt: new Date(row.expires_at),
       lastActivityAt: row.last_activity_at ? new Date(row.last_activity_at) : undefined,
       absoluteExpiresAt: row.absolute_expires_at ? new Date(row.absolute_expires_at) : undefined,

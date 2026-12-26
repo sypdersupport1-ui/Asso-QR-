@@ -16,6 +16,7 @@
  * bootstrapping must create the tenant entity before a tenant context can exist in RLS.
  */
 
+import { pathToFileURL } from 'node:url';
 import { Client } from 'pg';
 import { validateDevelopmentDatabaseTarget } from '../packages/db/src/infra/development-guard.ts';
 import {
@@ -298,7 +299,7 @@ export async function runDevSupabaseSeed(options?: RunDevSupabaseSeedOptions): P
 }
 
 // Direct execution entry point
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   runDevSupabaseSeed().catch((err) => {
     console.error('Fatal error during hosted Development seeding:', err.message);
     process.exit(1);

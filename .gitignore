@@ -23,6 +23,7 @@ out/
 .env.*
 !.env.*.template
 !infra/env-templates/.env.*.template
+.certs/
 
 # ─── Test / coverage output ──────────────────────────────────────────────────
 coverage/

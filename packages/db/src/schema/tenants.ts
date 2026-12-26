@@ -30,6 +30,7 @@ export const outlets = pgTable(
     businessDayCutoffTime: text('business_day_cutoff_time').notNull().default('04:00'), // Format 'HH:MM' (24-hr local time, SP-17 / DEC-038)
     primaryKitchenStationId: uuid('primary_kitchen_station_id'), // SP-20.1 Option A primary fallback station
     kdsHandoverMode: text('kds_handover_mode').notNull().default('EXPEDITER_CONTROLLED'), // SP-20.2 Option C ('EXPEDITER_CONTROLLED' | 'STATION_DIRECT')
+    universalCinemaEnabled: boolean('universal_cinema_enabled').notNull().default(false),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

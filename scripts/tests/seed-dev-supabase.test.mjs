@@ -16,6 +16,7 @@
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -340,6 +341,20 @@ describe('PO-DIR-ASSO-DEV-HARDENING-02: runDevSupabaseSeed Guard & Lifecycle (Mo
       );
       assert.equal(factoryCalled, false);
     }
+  });
+
+  it('6c. Direct CLI execution from space-containing repo path invokes runDevSupabaseSeed() and fails closed', () => {
+    const child = spawnSync(process.execPath, [path.resolve('scripts/seed-dev-supabase.ts')], {
+      cwd: process.cwd(),
+      env: {
+        NODE_ENV: 'test',
+        PATH: process.env.PATH || '',
+      },
+      encoding: 'utf8',
+    });
+
+    assert.notEqual(child.status, 0, 'Must not silently exit 0 when launched directly');
+    assert.match(child.stderr, /MissingConfigurationError: SEED_DATABASE_URL/);
   });
 });
 

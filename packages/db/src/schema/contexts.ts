@@ -115,6 +115,35 @@ export const serviceContextAuditLogs = pgTable(
 );
 
 /**
+ * Cinema Screens table (Active screens per cinema outlet for universal QR ordering)
+ */
+export const cinemaScreens = pgTable(
+  'cinema_screens',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id').notNull(),
+    outletId: uuid('outlet_id').notNull(),
+    screenCode: text('screen_code').notNull(),
+    screenLabel: text('screen_label').notNull(),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('uq_cinema_screens_tenant_outlet_id').on(table.tenantId, table.outletId, table.id),
+    foreignKey({
+      columns: [table.tenantId, table.outletId],
+      foreignColumns: [outlets.tenantId, outlets.id],
+    }).onDelete('restrict'),
+    uniqueIndex('uq_cinema_screens_outlet_code_lower').on(
+      table.tenantId,
+      table.outletId,
+      sql`lower(trim(${table.screenCode}))`,
+    ),
+  ],
+);
+
+/**
  * Guest Sessions table (Anonymous guest visit session initiated upon QR token resolution)
  */
 export const guestSessions = pgTable(
@@ -125,6 +154,10 @@ export const guestSessions = pgTable(
     outletId: uuid('outlet_id').notNull(),
     contextId: uuid('context_id').notNull(),
     contextGeneration: integer('context_generation').notNull(),
+    screenId: uuid('screen_id'),
+    screenLabel: text('screen_label'),
+    seatNumber: text('seat_number'),
+    fulfillmentMode: text('fulfillment_mode'),
     tokenHash: text('token_hash').notNull().unique(), // Secure SHA-256 hash of guest bearer token
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     lastActivityAt: timestamp('last_activity_at', { withTimezone: true }).notNull().defaultNow(),
@@ -135,6 +168,10 @@ export const guestSessions = pgTable(
     foreignKey({
       columns: [table.tenantId, table.outletId, table.contextId],
       foreignColumns: [serviceContexts.tenantId, serviceContexts.outletId, serviceContexts.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.outletId, table.screenId],
+      foreignColumns: [cinemaScreens.tenantId, cinemaScreens.outletId, cinemaScreens.id],
     }).onDelete('restrict'),
     check(
       'chk_guest_sessions_lifetime_bounds',

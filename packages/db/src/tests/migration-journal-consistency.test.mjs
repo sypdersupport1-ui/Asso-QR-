@@ -79,7 +79,7 @@ test('Migration journal consistency: all SQL files and _journal.json entries mat
   );
 });
 
-test('Migration 0027, 0028, 0029, and 0030 are registered in _journal.json at expected indices', () => {
+test('Migration 0027, 0028, 0029, 0030, and 0031 are registered in _journal.json at expected indices', () => {
   const journal = JSON.parse(fs.readFileSync(journalPath, 'utf8'));
   const entry27 = journal.entries.find((e) => e.tag === '0027_guest_session_lookup_policy');
   assert.ok(entry27, '0027_guest_session_lookup_policy must be registered in _journal.json');
@@ -104,5 +104,23 @@ test('Migration 0027, 0028, 0029, and 0030 are registered in _journal.json at ex
   assert.equal(entry30.idx, 30);
   assert.equal(entry30.version, '7');
   assert.equal(entry30.breakpoints, true);
-  assert.equal(journal.entries[journal.entries.length - 1].idx, 30);
+
+  const entry31 = journal.entries.find((e) => e.tag === '0031_cinema_universal_qr');
+  assert.ok(entry31, '0031_cinema_universal_qr must be registered in _journal.json');
+  assert.equal(entry31.idx, 31);
+  assert.equal(entry31.version, '7');
+  assert.equal(entry31.breakpoints, true);
+
+  const entry32 = journal.entries.find((e) => e.tag === '0032_cinema_outlet_update_grant');
+  assert.ok(entry32, '0032_cinema_outlet_update_grant must be registered in _journal.json');
+  assert.equal(entry32.idx, 32);
+  assert.equal(entry32.version, '7');
+  assert.equal(entry32.breakpoints, true);
+
+  const entry33 = journal.entries.find((e) => e.tag === '0033_cinema_seat_delivery_metadata');
+  assert.ok(entry33, '0033_cinema_seat_delivery_metadata must be registered in _journal.json');
+  assert.equal(entry33.idx, 33);
+  assert.equal(entry33.version, '7');
+  assert.equal(entry33.breakpoints, true);
+  assert.equal(journal.entries[journal.entries.length - 1].idx, 33);
 });

@@ -16,7 +16,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { outlets } from './tenants';
-import { serviceContexts } from './contexts';
+import { serviceContexts, cinemaScreens } from './contexts';
 import { tableSessions } from './sessions';
 import { bills } from './bills';
 import { staffUsers } from './staff';
@@ -58,6 +58,10 @@ export const orders = pgTable(
     sessionId: uuid('session_id'), // NULL while pending dine-in QR; bound atomically upon staff acceptance
     billId: uuid('bill_id'), // Strictly NULL while AwaitingStaffAcceptance; bound atomically at Released
     guestSessionId: uuid('guest_session_id'),
+    screenId: uuid('screen_id'),
+    screenLabel: text('screen_label'),
+    seatNumber: text('seat_number'),
+    fulfillmentMode: text('fulfillment_mode'),
     orderType: text('order_type').notNull().default('DineIn'), // 'DineIn', 'Counter', 'Takeaway'
     status: text('status').notNull().default('AwaitingStaffAcceptance'), // Canonical persisted status
     businessDate: date('business_date'), // NULL while pending; assigned local calendar date upon release
@@ -78,6 +82,8 @@ export const orders = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     acceptedAt: timestamp('accepted_at', { withTimezone: true }),
     releasedAt: timestamp('released_at', { withTimezone: true }), // Canonical lifecycle release marker
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+    deliveredByStaffId: uuid('delivered_by_staff_id'),
     terminalAt: timestamp('terminal_at', { withTimezone: true }),
   },
   (table) => [
@@ -96,6 +102,10 @@ export const orders = pgTable(
       foreignColumns: [serviceContexts.tenantId, serviceContexts.outletId, serviceContexts.id],
     }).onDelete('restrict'),
     foreignKey({
+      columns: [table.tenantId, table.outletId, table.screenId],
+      foreignColumns: [cinemaScreens.tenantId, cinemaScreens.outletId, cinemaScreens.id],
+    }).onDelete('restrict'),
+    foreignKey({
       columns: [table.tenantId, table.outletId, table.sessionId],
       foreignColumns: [tableSessions.tenantId, tableSessions.outletId, tableSessions.id],
     }).onDelete('restrict'),
@@ -105,6 +115,10 @@ export const orders = pgTable(
     }).onDelete('restrict'),
     foreignKey({
       columns: [table.tenantId, table.acceptedByStaffId],
+      foreignColumns: [staffUsers.tenantId, staffUsers.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.deliveredByStaffId],
       foreignColumns: [staffUsers.tenantId, staffUsers.id],
     }).onDelete('restrict'),
     check(
