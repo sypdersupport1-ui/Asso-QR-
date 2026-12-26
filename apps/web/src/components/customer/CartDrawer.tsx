@@ -86,6 +86,37 @@ export const CartDrawer: FC<CartDrawerProps> = ({ open, onClose, qrToken, onEdit
         };
       });
 
+      if (session.cinemaDestination) {
+        const orderResponse = await apiClient.submitCustomerOrder(
+          {
+            ...(customerNotes.trim().length > 0 ? { customer_notes: customerNotes.trim() } : {}),
+            items: orderItems,
+          },
+          idempotencyKey,
+        );
+
+        saveRecentOrder({
+          orderId: orderResponse.id,
+          tenantId: business.id,
+          outletId: outlet.id,
+          trackingToken: orderResponse.tracking_token,
+          qrToken,
+          businessName: business.name,
+          outletName: outlet.name,
+          tableLabel: serviceContext.label,
+          screenLabel: orderResponse.screen_label ?? session.cinemaDestination.screenLabel,
+          seatNumber: orderResponse.seat_number ?? session.cinemaDestination.seatNumber,
+          fulfillmentMode:
+            orderResponse.fulfillment_mode ?? session.cinemaDestination.fulfillmentMode,
+          createdAt: orderResponse.created_at,
+        });
+
+        clearCart();
+        onClose();
+        router.push(`/customer/orders/${encodeURIComponent(orderResponse.id)}/track`);
+        return;
+      }
+
       const orderResponse = await apiClient.submitPayFirstOrder(
         {
           tenant_id: business.id,
@@ -107,6 +138,9 @@ export const CartDrawer: FC<CartDrawerProps> = ({ open, onClose, qrToken, onEdit
         businessName: business.name,
         outletName: outlet.name,
         tableLabel: serviceContext.label,
+        screenLabel: orderResponse.screen_label ?? null,
+        seatNumber: orderResponse.seat_number ?? null,
+        fulfillmentMode: orderResponse.fulfillment_mode ?? null,
         createdAt: orderResponse.created_at,
       });
 
@@ -170,6 +204,25 @@ export const CartDrawer: FC<CartDrawerProps> = ({ open, onClose, qrToken, onEdit
               <p style={{ fontSize: '12px', color: '#64748B', margin: '3px 0 0 0' }}>
                 {session.context.business.name} • {session.context.service_context.label}
               </p>
+            )}
+            {session?.cinemaDestination && (
+              <div
+                data-testid="cart-cinema-destination"
+                style={{
+                  marginTop: '6px',
+                  display: 'inline-block',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  color: '#3730A3',
+                  backgroundColor: '#EEF2FF',
+                  border: '1px solid #C7D2FE',
+                  borderRadius: '6px',
+                  padding: '3px 8px',
+                }}
+              >
+                Seat Delivery: {session.context.outlet.name} • {session.cinemaDestination.screenLabel} • Seat{' '}
+                {session.cinemaDestination.seatNumber}
+              </div>
             )}
           </div>
           <button
@@ -513,9 +566,11 @@ export const CartDrawer: FC<CartDrawerProps> = ({ open, onClose, qrToken, onEdit
             >
               {submitting
                 ? 'Placing Order...'
-                : mockMode
-                  ? `Proceed to DEMO Checkout • ${formatPaiseINR(totals.totalPaise)}`
-                  : `Proceed to Checkout • ${formatPaiseINR(totals.totalPaise)}`}
+                : session?.cinemaDestination
+                  ? `Place Order • ${formatPaiseINR(totals.totalPaise)}`
+                  : mockMode
+                    ? `Proceed to DEMO Checkout • ${formatPaiseINR(totals.totalPaise)}`
+                    : `Proceed to Checkout • ${formatPaiseINR(totals.totalPaise)}`}
             </button>
           </div>
         )}

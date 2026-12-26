@@ -187,7 +187,9 @@ export const OrderStatusTracker: FC<OrderStatusTrackerProps> = ({ orderId }) => 
   const handleBackToMenu = () => {
     const stored = loadOrderTracking(orderId);
     const qrToken = stored?.qrToken ?? loadLastQrToken();
-    if (qrToken) {
+    if (qrToken === 'universal-cinema') {
+      router.push('/order');
+    } else if (qrToken) {
       router.push(`/customer/${encodeURIComponent(qrToken)}/menu`);
     } else {
       router.push('/');
@@ -409,7 +411,12 @@ export const OrderStatusTracker: FC<OrderStatusTrackerProps> = ({ orderId }) => 
     );
   }
 
-  const statusView = mapOrderStatusToCustomerView(order.status);
+  const statusView = mapOrderStatusToCustomerView(order.status, {
+    fulfillmentMode: order.fulfillment_mode,
+    kitchenHandoverCompleted: order.kitchen_handover_completed,
+    screenLabel: order.screen_label,
+    seatNumber: order.seat_number,
+  });
   const paymentBadge = derivePaymentBadge(order);
   const nextDemoSteps = getNextDemoStatuses(order.status);
 
@@ -453,9 +460,27 @@ export const OrderStatusTracker: FC<OrderStatusTrackerProps> = ({ orderId }) => 
               {outletName}
             </span>
             <span style={{ fontSize: '12px', color: '#CBD5E1' }}>•</span>
-            <span data-testid="table-info-display" style={{ fontSize: '12px', fontWeight: 700, color: '#EA580C' }}>
-              {tableLabel}
-            </span>
+            {(order?.seat_number || storedTracking?.seatNumber) ? (
+              <span
+                data-testid="cinema-order-destination"
+                style={{
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  color: '#3730A3',
+                  backgroundColor: '#EEF2FF',
+                  border: '1px solid #C7D2FE',
+                  borderRadius: '999px',
+                  padding: '2px 10px',
+                }}
+              >
+                🎬 {order?.screen_label ?? storedTracking?.screenLabel ?? 'Screen'} • Seat{' '}
+                {order?.seat_number ?? storedTracking?.seatNumber}
+              </span>
+            ) : (
+              <span data-testid="table-info-display" style={{ fontSize: '12px', fontWeight: 700, color: '#EA580C' }}>
+                {tableLabel}
+              </span>
+            )}
           </div>
         </div>
 

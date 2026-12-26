@@ -79,6 +79,7 @@ test('Production Prerender Artifacts & Static Secret Boundary Verification (Isol
       assert.ok(
         content.includes('Loading') ||
         content.includes('Phase 2E.5 Staff Console') ||
+        content.includes('ASSO QR Order') ||
         content.includes('Checkout') ||
         content.includes('orders'),
         `${item.staticHtml} must render safe initial shell or loading state`

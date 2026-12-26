@@ -26,10 +26,18 @@ import { TrackOrderModal } from './TrackOrderModal';
 
 export interface MenuCatalogViewProps {
   token: string;
+  universalMode?: boolean;
+  onChangeDestination?: () => void;
+  onSessionExpired?: () => void;
 }
 
-export const MenuCatalogView: FC<MenuCatalogViewProps> = ({ token }) => {
-  const { apiClient, session, resolveQrSession } = useCustomerSession();
+export const MenuCatalogView: FC<MenuCatalogViewProps> = ({
+  token,
+  universalMode = false,
+  onChangeDestination,
+  onSessionExpired,
+}) => {
+  const { apiClient, session, resolveQrSession, recoverUniversalSession } = useCustomerSession();
   const { addItem, replaceCartItem, totals, setSessionScope, getItemTotalQuantity } = useCart();
 
   const [menu, setMenu] = useState<PublishedMenuResponse | null>(null);
@@ -64,21 +72,53 @@ export const MenuCatalogView: FC<MenuCatalogViewProps> = ({ token }) => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const activeSession =
-        session?.qrToken === token ? session : await resolveQrSession(token);
-      setSessionScope(token);
-      const published = await apiClient.getPublishedMenu(
-        undefined,
-        activeSession.context.outlet.id,
-      );
-      setMenu(published);
+      let activeSession = session;
+      if (universalMode) {
+        if (!activeSession || activeSession.qrToken !== 'universal-cinema') {
+          activeSession = await recoverUniversalSession();
+        }
+        if (!activeSession || !activeSession.cinemaDestination) {
+          onSessionExpired?.();
+          return;
+        }
+        const scopeKey = `universal-cinema:${activeSession.context.outlet.id}:${activeSession.cinemaDestination.screenId}:${activeSession.cinemaDestination.seatNumber}`;
+        setSessionScope(scopeKey);
+        const published = await apiClient.getPublishedMenu(
+          undefined,
+          activeSession.context.outlet.id,
+        );
+        setMenu(published);
+      } else {
+        activeSession =
+          session?.qrToken === token ? session : await resolveQrSession(token);
+        setSessionScope(token);
+        const published = await apiClient.getPublishedMenu(
+          undefined,
+          activeSession.context.outlet.id,
+        );
+        setMenu(published);
+      }
     } catch (err: unknown) {
+      const statusCode = (err as any)?.statusCode;
+      if (universalMode && (statusCode === 401 || statusCode === 404)) {
+        onSessionExpired?.();
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Unable to load the restaurant menu.';
       setErrorMsg(msg);
     } finally {
       setLoading(false);
     }
-  }, [apiClient, resolveQrSession, session, setSessionScope, token]);
+  }, [
+    apiClient,
+    onSessionExpired,
+    recoverUniversalSession,
+    resolveQrSession,
+    session,
+    setSessionScope,
+    token,
+    universalMode,
+  ]);
 
   useEffect(() => {
     void loadContextAndMenu();
@@ -206,6 +246,7 @@ export const MenuCatalogView: FC<MenuCatalogViewProps> = ({ token }) => {
     );
   }
 
+  const cinemaDest = session?.cinemaDestination;
   const businessName = session?.context.business.name ?? 'Restaurant Menu';
   const outletName = session?.context.outlet.name ?? '';
   const tableLabel = session?.context.service_context.label ?? '';
@@ -268,25 +309,64 @@ export const MenuCatalogView: FC<MenuCatalogViewProps> = ({ token }) => {
               <span>Track My Order</span>
             </button>
 
-            {tableLabel && (
+            {cinemaDest ? (
               <div
-                data-testid="table-context-pill"
+                data-testid="cinema-destination-banner"
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: '6px',
+                  gap: '8px',
                   padding: '6px 12px',
                   borderRadius: '999px',
-                  backgroundColor: '#FFF7ED',
-                  border: '1px solid #FDBA74',
-                  color: '#C2410C',
+                  backgroundColor: '#EEF2FF',
+                  border: '1px solid #A5B4FC',
+                  color: '#3730A3',
                   fontSize: '12px',
                   fontWeight: 700,
                 }}
               >
-                <span>{tableLabel}</span>
-                {serviceType && <span>• {serviceType}</span>}
+                <span>🎬 {cinemaDest.screenLabel} • Seat {cinemaDest.seatNumber}</span>
+                {onChangeDestination && (
+                  <button
+                    type="button"
+                    data-testid="change-cinema-seat-btn"
+                    onClick={onChangeDestination}
+                    style={{
+                      border: 'none',
+                      backgroundColor: '#4338CA',
+                      color: '#FFFFFF',
+                      borderRadius: '999px',
+                      padding: '2px 8px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Change
+                  </button>
+                )}
               </div>
+            ) : (
+              tableLabel && (
+                <div
+                  data-testid="table-context-pill"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '6px 12px',
+                    borderRadius: '999px',
+                    backgroundColor: '#FFF7ED',
+                    border: '1px solid #FDBA74',
+                    color: '#C2410C',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                  }}
+                >
+                  <span>{tableLabel}</span>
+                  {serviceType && <span>• {serviceType}</span>}
+                </div>
+              )
             )}
           </div>
         </div>

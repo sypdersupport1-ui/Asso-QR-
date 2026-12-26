@@ -68,7 +68,9 @@ function CustomerCheckoutContent() {
 
   const handleReturnToMenu = () => {
     const qrToken = trackingRecord?.qrToken ?? loadLastQrToken();
-    if (qrToken) {
+    if (qrToken === 'universal-cinema') {
+      router.push('/order');
+    } else if (qrToken) {
       router.push(`/customer/${encodeURIComponent(qrToken)}/menu`);
     } else {
       router.push('/');

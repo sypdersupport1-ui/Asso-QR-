@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, type FC, type FormEvent } from 'react';
-import type { ApiClient } from '@asso/api-client';
+import type { ApiClient, CinemaScreenAdminItem } from '@asso/api-client';
 
 export interface AdminBusinessProfile {
   id?: string;
@@ -17,6 +17,8 @@ export interface AdminOutletItem {
   code?: string;
   handoverMode?: 'expediter_controlled' | 'station_direct';
   handover_mode?: string;
+  universalCinemaEnabled?: boolean;
+  universal_cinema_enabled?: boolean;
 }
 
 export interface BusinessOutletsAdminViewProps {
@@ -47,6 +49,29 @@ export const BusinessOutletsAdminView: FC<BusinessOutletsAdminViewProps> = ({
   const [editingOutlet, setEditingOutlet] = useState<AdminOutletItem | null>(null);
   const [outletName, setOutletName] = useState('');
   const [outletHandover, setOutletHandover] = useState<'expediter_controlled' | 'station_direct'>('expediter_controlled');
+  const [outletUniversalCinema, setOutletUniversalCinema] = useState<boolean>(false);
+
+  // Universal Cinema Screens state (for active outletId)
+  const [screens, setScreens] = useState<CinemaScreenAdminItem[]>([]);
+  const [loadingScreens, setLoadingScreens] = useState<boolean>(false);
+  const [newScreenCode, setNewScreenCode] = useState<string>('');
+  const [newScreenLabel, setNewScreenLabel] = useState<string>('');
+  const [editingScreen, setEditingScreen] = useState<CinemaScreenAdminItem | null>(null);
+  const [editScreenCode, setEditScreenCode] = useState<string>('');
+  const [editScreenLabel, setEditScreenLabel] = useState<string>('');
+
+  const loadScreens = async () => {
+    if (!outletId || typeof (apiClient as any).listAdminCinemaScreens !== 'function') return;
+    try {
+      setLoadingScreens(true);
+      const list = await apiClient.listAdminCinemaScreens(outletId, staffSessionToken);
+      setScreens(list);
+    } catch {
+      // Non-fatal if outlet has no cinema screens yet or mock mode omits endpoint
+    } finally {
+      setLoadingScreens(false);
+    }
+  };
 
   const loadData = async () => {
     try {
@@ -61,6 +86,7 @@ export const BusinessOutletsAdminView: FC<BusinessOutletsAdminViewProps> = ({
       setBizCutoff(biz.businessDayCutoff ?? biz.business_day_cutoff ?? '04:00');
       setBizTimezone(biz.timezone ?? 'Asia/Kolkata');
       setOutlets(outletList);
+      await loadScreens();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to load business profile and outlets';
       setError(msg);
@@ -106,6 +132,7 @@ export const BusinessOutletsAdminView: FC<BusinessOutletsAdminViewProps> = ({
         {
           name: outletName,
           handoverMode: outletHandover,
+          universalCinemaEnabled: outletUniversalCinema,
         },
         staffSessionToken
       );
@@ -114,6 +141,84 @@ export const BusinessOutletsAdminView: FC<BusinessOutletsAdminViewProps> = ({
       void loadData();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to update outlet';
+      setError(msg);
+    }
+  };
+
+  const handleToggleOutletUniversalCinema = async (outlet: AdminOutletItem) => {
+    const current = Boolean(outlet.universalCinemaEnabled ?? outlet.universal_cinema_enabled);
+    try {
+      setError(null);
+      setSuccess(null);
+      await apiClient.updateOutlet(
+        outlet.id,
+        { universalCinemaEnabled: !current },
+        staffSessionToken,
+      );
+      setSuccess(`Universal Cinema Ordering ${!current ? 'enabled' : 'disabled'} for ${outlet.name}`);
+      void loadData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to update cinema flag';
+      setError(msg);
+    }
+  };
+
+  const handleCreateScreen = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newScreenCode.trim() || !newScreenLabel.trim()) return;
+    try {
+      setError(null);
+      setSuccess(null);
+      await apiClient.createAdminCinemaScreen(
+        outletId,
+        { screenCode: newScreenCode.trim(), screenLabel: newScreenLabel.trim() },
+        staffSessionToken,
+      );
+      setNewScreenCode('');
+      setNewScreenLabel('');
+      setSuccess('Cinema screen created successfully');
+      void loadScreens();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to create cinema screen';
+      setError(msg);
+    }
+  };
+
+  const handleSaveScreenEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingScreen) return;
+    try {
+      setError(null);
+      setSuccess(null);
+      await apiClient.updateAdminCinemaScreen(
+        outletId,
+        editingScreen.id,
+        { screenCode: editScreenCode.trim(), screenLabel: editScreenLabel.trim() },
+        staffSessionToken,
+      );
+      setEditingScreen(null);
+      setSuccess('Cinema screen updated successfully');
+      void loadScreens();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to update cinema screen';
+      setError(msg);
+    }
+  };
+
+  const handleToggleScreenActive = async (screen: CinemaScreenAdminItem) => {
+    try {
+      setError(null);
+      setSuccess(null);
+      await apiClient.updateAdminCinemaScreen(
+        outletId,
+        screen.id,
+        { isActive: !screen.isActive },
+        staffSessionToken,
+      );
+      setSuccess(`Screen ${screen.screenLabel} ${!screen.isActive ? 'activated' : 'deactivated'}`);
+      void loadScreens();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to toggle cinema screen';
       setError(msg);
     }
   };
@@ -365,6 +470,7 @@ export const BusinessOutletsAdminView: FC<BusinessOutletsAdminViewProps> = ({
                               setEditingOutlet(o);
                               setOutletName(o.name);
                               setOutletHandover(handoverMode);
+                              setOutletUniversalCinema(Boolean(o.universalCinemaEnabled ?? o.universal_cinema_enabled));
                             }}
                             style={{
                               padding: '4px 10px',
@@ -461,6 +567,14 @@ export const BusinessOutletsAdminView: FC<BusinessOutletsAdminViewProps> = ({
                       <option value="station_direct">Station Direct (Line stations mark handover directly)</option>
                     </select>
                   </div>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: '#334155', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={outletUniversalCinema}
+                      onChange={(e) => { setOutletUniversalCinema(e.target.checked); }}
+                    />
+                    <span>Enable Universal Cinema Ordering (/order)</span>
+                  </label>
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '8px' }}>
                     <button
                       type="button"
@@ -497,6 +611,185 @@ export const BusinessOutletsAdminView: FC<BusinessOutletsAdminViewProps> = ({
               </div>
             </div>
           )}
+          {/* Cinema Screens Management Card */}
+          <div
+            data-testid="admin-cinema-screens-panel"
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderRadius: '8px',
+              border: '1px solid #E2E8F0',
+              padding: '24px',
+              boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
+              <div>
+                <h2 style={{ fontSize: '18px', fontWeight: '600', color: '#0F172A', margin: 0 }}>
+                  Universal Cinema Ordering &amp; Screens
+                </h2>
+                <p style={{ fontSize: '13px', color: '#64748B', margin: '4px 0 0 0' }}>
+                  Configure outlet opt-in for /order and manage active cinema screens.
+                </p>
+              </div>
+              {outlets.map((o) => {
+                if (o.id !== outletId) return null;
+                const enabled = Boolean(o.universalCinemaEnabled ?? o.universal_cinema_enabled);
+                return (
+                  <button
+                    key={o.id}
+                    type="button"
+                    data-testid="toggle-universal-cinema-btn"
+                    onClick={() => { void handleToggleOutletUniversalCinema(o); }}
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: '6px',
+                      border: '1px solid #CBD5E1',
+                      backgroundColor: enabled ? '#DCFCE7' : '#F1F5F9',
+                      color: enabled ? '#166534' : '#334155',
+                      fontSize: '13px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {enabled ? 'Universal Cinema: Enabled' : 'Universal Cinema: Disabled'}
+                  </button>
+                );
+              })}
+            </div>
+
+            <form
+              onSubmit={(e) => { void handleCreateScreen(e); }}
+              style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '16px' }}
+            >
+              <input
+                type="text"
+                data-testid="new-screen-code-input"
+                placeholder="Screen Code (e.g. SCR-1)"
+                value={newScreenCode}
+                onChange={(e) => { setNewScreenCode(e.target.value); }}
+                required
+                style={{ padding: '8px 12px', border: '1px solid #CBD5E1', borderRadius: '6px', fontSize: '13px' }}
+              />
+              <input
+                type="text"
+                data-testid="new-screen-label-input"
+                placeholder="Display Label (e.g. Screen 1 IMAX)"
+                value={newScreenLabel}
+                onChange={(e) => { setNewScreenLabel(e.target.value); }}
+                required
+                style={{ flex: 1, minWidth: '180px', padding: '8px 12px', border: '1px solid #CBD5E1', borderRadius: '6px', fontSize: '13px' }}
+              />
+              <button
+                type="submit"
+                data-testid="create-screen-btn"
+                style={{
+                  padding: '8px 16px',
+                  backgroundColor: '#2563EB',
+                  color: '#FFFFFF',
+                  border: 'none',
+                  borderRadius: '6px',
+                  fontSize: '13px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Add Screen
+              </button>
+            </form>
+
+            {loadingScreens ? (
+              <div style={{ fontSize: '13px', color: '#64748B' }}>Loading screens...</div>
+            ) : screens.length === 0 ? (
+              <div style={{ fontSize: '13px', color: '#64748B' }}>No cinema screens configured for this outlet yet.</div>
+            ) : (
+              <div style={{ display: 'grid', gap: '8px' }}>
+                {screens.map((scr) => (
+                  <div
+                    key={scr.id}
+                    data-testid={`admin-screen-row-${scr.id}`}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '10px',
+                      padding: '10px 12px',
+                      border: '1px solid #E2E8F0',
+                      borderRadius: '6px',
+                    }}
+                  >
+                    {editingScreen?.id === scr.id ? (
+                      <form
+                        onSubmit={(e) => { void handleSaveScreenEdit(e); }}
+                        style={{ display: 'flex', gap: '8px', flex: 1, flexWrap: 'wrap' }}
+                      >
+                        <input
+                          type="text"
+                          value={editScreenCode}
+                          onChange={(e) => { setEditScreenCode(e.target.value); }}
+                          required
+                          style={{ padding: '6px 10px', border: '1px solid #CBD5E1', borderRadius: '6px', fontSize: '13px' }}
+                        />
+                        <input
+                          type="text"
+                          value={editScreenLabel}
+                          onChange={(e) => { setEditScreenLabel(e.target.value); }}
+                          required
+                          style={{ flex: 1, padding: '6px 10px', border: '1px solid #CBD5E1', borderRadius: '6px', fontSize: '13px' }}
+                        />
+                        <button type="submit" style={{ padding: '6px 12px', backgroundColor: '#2563EB', color: '#FFF', border: 'none', borderRadius: '6px', fontSize: '12px', fontWeight: 600 }}>
+                          Save
+                        </button>
+                        <button type="button" onClick={() => { setEditingScreen(null); }} style={{ padding: '6px 10px', backgroundColor: '#F1F5F9', border: '1px solid #CBD5E1', borderRadius: '6px', fontSize: '12px' }}>
+                          Cancel
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <div>
+                          <span style={{ fontSize: '14px', fontWeight: 600, color: '#0F172A' }}>
+                            {scr.screenLabel}
+                          </span>
+                          <span style={{ marginLeft: '8px', fontSize: '12px', color: '#64748B' }}>
+                            ({scr.screenCode})
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingScreen(scr);
+                              setEditScreenCode(scr.screenCode);
+                              setEditScreenLabel(scr.screenLabel);
+                            }}
+                            style={{ padding: '4px 10px', border: '1px solid #CBD5E1', borderRadius: '6px', backgroundColor: '#FFF', fontSize: '12px', cursor: 'pointer' }}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`toggle-screen-active-${scr.id}`}
+                            onClick={() => { void handleToggleScreenActive(scr); }}
+                            style={{
+                              padding: '4px 10px',
+                              border: '1px solid #CBD5E1',
+                              borderRadius: '6px',
+                              backgroundColor: scr.isActive ? '#DCFCE7' : '#FEE2E2',
+                              color: scr.isActive ? '#166534' : '#991B1B',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {scr.isActive ? 'Active' : 'Inactive'}
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

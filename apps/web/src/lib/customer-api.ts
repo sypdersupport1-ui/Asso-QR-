@@ -13,9 +13,17 @@
 
 import { ApiClient, type QrContextResponse } from '@asso/api-client';
 
+export interface StoredCinemaDestination {
+  screenId: string;
+  screenLabel: string;
+  seatNumber: string;
+  fulfillmentMode: string;
+}
+
 export interface StoredCustomerSession {
   qrToken: string;
   context: QrContextResponse;
+  cinemaDestination?: StoredCinemaDestination | undefined;
   resolvedAt: string;
 }
 
@@ -29,6 +37,9 @@ export interface StoredOrderTrackingRecord {
   businessName?: string | undefined;
   outletName?: string | undefined;
   tableLabel?: string | undefined;
+  screenLabel?: string | null | undefined;
+  seatNumber?: string | null | undefined;
+  fulfillmentMode?: string | null | undefined;
   createdAt: string;
 }
 

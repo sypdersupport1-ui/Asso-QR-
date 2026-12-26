@@ -15,7 +15,10 @@ import { StaffOrderInboxView } from '../../../components/staff';
 
 export default function StaffOrdersPage() {
   const router = useRouter();
-  const { outletId, staffSessionToken, userRole, apiClient } = useStaff();
+  const { outletId, staffSessionToken, userRole, currentUserId, roleAssignments, apiClient } = useStaff();
+  const canWriteOff =
+    ['Manager', 'BusinessOwner', 'RestaurantManager', 'GeneralManager', 'Admin'].includes(userRole) ||
+    roleAssignments.some((r) => r.role_name === 'BusinessOwner' || r.role_name === 'Business Owner');
 
   return (
     <StaffOrderInboxView
@@ -23,6 +26,8 @@ export default function StaffOrdersPage() {
       outletId={outletId}
       staffSessionToken={staffSessionToken}
       userRole={userRole}
+      staffUserId={currentUserId}
+      canWriteOff={canWriteOff}
       onNavigateKds={() => {
         router.push('/staff/kds');
       }}

@@ -20,12 +20,15 @@ import React, { useState, useEffect, useCallback, type FC } from 'react';
 import type { ApiClient, StaffOrderResponse } from '@asso/api-client';
 
 import { formatPaiseINR } from '../../lib/customer-money';
+import { StaffBillSettlementModal } from './StaffBillSettlementModal';
 
 export interface StaffOrderInboxViewProps {
   apiClient: ApiClient;
   outletId: string;
   staffSessionToken: string;
   userRole?: string | undefined;
+  staffUserId?: string | undefined;
+  canWriteOff?: boolean | undefined;
   onNavigateKds?: (() => void) | undefined;
 }
 
@@ -34,6 +37,8 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
   outletId,
   staffSessionToken,
   userRole = 'Cashier',
+  staffUserId,
+  canWriteOff,
   onNavigateKds,
 }) => {
   const [orders, setOrders] = useState<StaffOrderResponse[]>([]);
@@ -50,6 +55,12 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
   // Reject / Cancel modal state
   const [rejectingOrderId, setRejectingOrderId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState<string>('Item Out of Stock');
+
+  // Bill & Settlement modal state
+  const [settlingOrder, setSettlingOrder] = useState<StaffOrderResponse | null>(null);
+  const effectiveCanWriteOff =
+    canWriteOff ??
+    ['Manager', 'BusinessOwner', 'RestaurantManager', 'GeneralManager', 'Admin'].includes(userRole);
 
   const fetchOrders = useCallback(async () => {
     try {
@@ -126,12 +137,39 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
     }
   };
 
+  const handleDeliverSeatOrder = async (order: StaffOrderResponse) => {
+    setActionLoading(true);
+    setStatusMsg(null);
+    setErrorMsg(null);
+    try {
+      await apiClient.deliverSeatOrder(
+        order.outletId || outletId,
+        order.id,
+        undefined,
+        staffSessionToken,
+      );
+      setStatusMsg(
+        `Order ${order.dailyOrderNumber || order.id.slice(0, 8)} marked delivered to ${order.screenLabel || 'Screen'} ${order.seatNumber || ''}.`,
+      );
+      void fetchOrders();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to confirm seat delivery.';
+      setErrorMsg(msg);
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   const filteredOrders = orders.filter((o) => {
     if (filter === 'ALL') return true;
     return o.status === filter;
   });
 
-  const getStatusBadge = (status: string) => {
+  const getStatusBadge = (order: StaffOrderResponse) => {
+    const status = order.status;
+    if (order.fulfillmentMode === 'SeatDelivery' && status === 'Released' && order.kitchenHandoverCompleted) {
+      return { label: 'Ready for Seat Delivery', bg: '#FEF3C7', color: '#B45309', border: '#FDE68A' };
+    }
     switch (status) {
       case 'AwaitingPayment':
         return { label: 'Pending Payment', bg: '#FEF3C7', color: '#B45309', border: '#FDE68A' };
@@ -359,7 +397,7 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
           }}
         >
           {filteredOrders.map((order) => {
-            const badge = getStatusBadge(order.status);
+            const badge = getStatusBadge(order);
             const contextLabel = order.serviceContext.label;
             const isPaid = order.paymentStatus === 'Paid' ||
               order.paymentStatus === 'Paid in Full' ||
@@ -414,22 +452,38 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
                   }}
                 >
                   <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                       <span style={{ fontSize: '15px', fontWeight: 800, color: '#0F172A' }}>
                         {dailyNum}
                       </span>
-                      <span
-                        style={{
-                          backgroundColor: '#1E293B',
-                          color: '#F8FAFC',
-                          fontSize: '11px',
-                          fontWeight: 700,
-                          padding: '2px 8px',
-                          borderRadius: '4px',
-                        }}
-                      >
-                        {contextLabel}
-                      </span>
+                      {order.seatNumber ? (
+                        <span
+                          data-testid={`staff-order-cinema-destination-${order.id}`}
+                          style={{
+                            backgroundColor: '#312E81',
+                            color: '#EEF2FF',
+                            fontSize: '11px',
+                            fontWeight: 700,
+                            padding: '2px 8px',
+                            borderRadius: '4px',
+                          }}
+                        >
+                          🎬 {order.screenLabel ?? 'Screen'} • Seat {order.seatNumber}
+                        </span>
+                      ) : (
+                        <span
+                          style={{
+                            backgroundColor: '#1E293B',
+                            color: '#F8FAFC',
+                            fontSize: '11px',
+                            fontWeight: 700,
+                            padding: '2px 8px',
+                            borderRadius: '4px',
+                          }}
+                        >
+                          {contextLabel}
+                        </span>
+                      )}
                     </div>
                     <div style={{ fontSize: '11px', color: '#64748B', marginTop: '2px' }}>
                       Placed: {new Date(order.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -586,19 +640,69 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
                         Accept Order ✓
                       </button>
                     </div>
-                  ) : order.status === 'Released' ? (
-                    <span style={{ fontSize: '12px', color: '#2563EB', fontWeight: 600 }}>
-                      Cooking in Kitchen 👨‍🍳
-                    </span>
-                  ) : order.status === 'Completed' ? (
-                    <span style={{ fontSize: '12px', color: '#059669', fontWeight: 600 }}>
-                      Served & Settled ✓
-                    </span>
-                  ) : order.status === 'Cancelled' || order.status === 'Rejected' ? (
-                    <span style={{ fontSize: '12px', color: '#991B1B', fontWeight: 600 }}>
-                      Cancelled / Rejected ✕
-                    </span>
-                  ) : null}
+                  ) : (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      {order.status === 'Released' && !(order.fulfillmentMode === 'SeatDelivery' && order.kitchenHandoverCompleted) && (
+                        <span style={{ fontSize: '12px', color: '#2563EB', fontWeight: 600 }}>
+                          Cooking in Kitchen 👨‍🍳
+                        </span>
+                      )}
+                      {order.status === 'Released' && order.fulfillmentMode === 'SeatDelivery' && order.kitchenHandoverCompleted && (
+                        <>
+                          <span style={{ fontSize: '12px', color: '#B45309', fontWeight: 700 }}>
+                            Handed Over to Runner
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`deliver-seat-order-${order.id}`}
+                            onClick={() => handleDeliverSeatOrder(order)}
+                            disabled={actionLoading}
+                            style={{
+                              backgroundColor: '#059669',
+                              color: '#FFFFFF',
+                              border: 'none',
+                              borderRadius: '6px',
+                              padding: '6px 12px',
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Mark Delivered to Seat
+                          </button>
+                        </>
+                      )}
+                      {order.status === 'Completed' && (
+                        <span style={{ fontSize: '12px', color: '#059669', fontWeight: 600 }}>
+                          {order.fulfillmentMode === 'SeatDelivery' ? 'Delivered to Seat ✓' : 'Served ✓'}
+                        </span>
+                      )}
+                      {(order.status === 'Cancelled' || order.status === 'Rejected') && (
+                        <span style={{ fontSize: '12px', color: '#991B1B', fontWeight: 600 }}>
+                          Cancelled / Rejected ✕
+                        </span>
+                      )}
+                      {order.billId && (
+                        <button
+                          type="button"
+                          data-testid={`open-bill-settlement-${order.id}`}
+                          onClick={() => { setSettlingOrder(order); }}
+                          style={{
+                            backgroundColor: '#0F172A',
+                            color: '#FFFFFF',
+                            border: 'none',
+                            borderRadius: '6px',
+                            padding: '6px 12px',
+                            fontSize: '12px',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Bill &amp; Payment
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -800,6 +904,20 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* ── Bill Payment, Settlement, Write-Off & Turnover Modal ── */}
+      {settlingOrder && (
+        <StaffBillSettlementModal
+          apiClient={apiClient}
+          order={settlingOrder}
+          outletId={outletId}
+          staffSessionToken={staffSessionToken}
+          staffUserId={staffUserId}
+          canWriteOff={effectiveCanWriteOff}
+          onClose={() => { setSettlingOrder(null); }}
+          onUpdated={() => { void fetchOrders(); }}
+        />
       )}
     </div>
   );

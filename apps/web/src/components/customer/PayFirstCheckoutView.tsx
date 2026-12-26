@@ -224,6 +224,9 @@ export const PayFirstCheckoutView: FC<PayFirstCheckoutProps> = ({
             businessName: stored?.businessName,
             outletName: stored?.outletName,
             tableLabel: stored?.tableLabel,
+            screenLabel: res.order.screen_label ?? stored?.screenLabel ?? null,
+            seatNumber: res.order.seat_number ?? stored?.seatNumber ?? null,
+            fulfillmentMode: res.order.fulfillment_mode ?? stored?.fulfillmentMode ?? null,
             createdAt: res.order.created_at,
           });
         }

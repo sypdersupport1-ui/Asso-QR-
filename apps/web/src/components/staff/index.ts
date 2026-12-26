@@ -5,6 +5,7 @@
  */
 
 export * from './StaffOrderInboxView';
+export * from './StaffBillSettlementModal';
 export * from './ManagerResolutionInboxView';
 export * from './DailyPosTenderSummaryView';
 export * from './CashDrawerShiftManagementView';

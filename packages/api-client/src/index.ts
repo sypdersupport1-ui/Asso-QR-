@@ -60,6 +60,12 @@ export interface PayFirstOrderResponse {
   expires_at: string;
   hold_until: string | null;
   needs_manager_resolution: boolean;
+  screen_id?: string | null;
+  screen_label?: string | null;
+  seat_number?: string | null;
+  fulfillment_mode?: string | null;
+  kitchen_handover_completed?: boolean;
+  delivered_at?: string | null;
   tracking_token: string;
   created_at: string;
 }
@@ -253,6 +259,19 @@ export interface PublishedMenuResponse {
   outlet_id: string;
   currency: string;
   tax_enabled: boolean;
+  session_context?: {
+    tenant_id: string;
+    tenant_name: string | null;
+    outlet_id: string;
+    outlet_name: string | null;
+    service_context_id: string;
+    context_label: string;
+    context_type: string;
+    screen_id: string | null;
+    screen_label: string | null;
+    seat_number: string | null;
+    fulfillment_mode: string | null;
+  };
   categories: PublishedMenuCategory[];
 }
 
@@ -266,6 +285,76 @@ export interface SubmitCustomerOrderItem {
 export interface SubmitCustomerOrderPayload {
   customer_notes?: string | null;
   items: SubmitCustomerOrderItem[];
+}
+
+export interface UniversalCinemaScreen {
+  id: string;
+  screen_code: string;
+  screen_label: string;
+}
+
+export interface UniversalCinemaOutlet {
+  tenant_id: string;
+  tenant_name: string;
+  outlet_id: string;
+  outlet_name: string;
+  currency: string;
+  screens: UniversalCinemaScreen[];
+}
+
+export interface CreateUniversalCinemaSessionPayload {
+  tenant_id: string;
+  outlet_id: string;
+  screen_id: string;
+  seat_number: string;
+}
+
+export interface UniversalCinemaSessionResponse {
+  business: { id: string; name: string };
+  outlet: { id: string; name: string; currency: string };
+  service_context: {
+    id: string;
+    type: string;
+    uses_table_session: boolean;
+    context_generation: number;
+  };
+  destination: {
+    screen_id: string;
+    screen_code: string;
+    screen_label: string;
+    seat_number: string;
+    fulfillment_mode: string;
+  };
+  session_reused: boolean;
+}
+
+export interface UniversalRecoveredSessionResponse {
+  business: { id: string; name: string };
+  outlet: { id: string; name: string; currency: string; tax_enabled?: boolean };
+  service_context: {
+    id: string;
+    label: string;
+    type: string;
+    uses_table_session: boolean;
+    context_generation: number;
+  };
+  destination: {
+    screen_id: string;
+    screen_label: string | null;
+    seat_number: string | null;
+    fulfillment_mode: string;
+  } | null;
+}
+
+export interface CinemaScreenAdminItem {
+  id: string;
+  tenantId: string;
+  outletId: string;
+  screenCode: string;
+  screenLabel: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface CustomerOrderResponse {
@@ -283,6 +372,12 @@ export interface CustomerOrderResponse {
   total_paise: number;
   currency: string;
   customer_notes: string | null;
+  screen_id?: string | null;
+  screen_label?: string | null;
+  seat_number?: string | null;
+  fulfillment_mode?: string | null;
+  kitchen_handover_completed?: boolean;
+  delivered_at?: string | null;
   tracking_token: string;
   items: Array<{
     item_id: string;
@@ -323,6 +418,13 @@ export interface StaffOrderResponse {
   remainingBalancePaise?: number | null;
   dailyOrderNumber?: string | null;
   serviceContext: StaffOrderServiceContext;
+  screenId?: string | null;
+  screenLabel?: string | null;
+  seatNumber?: string | null;
+  fulfillmentMode?: string | null;
+  kitchenHandoverCompleted?: boolean;
+  deliveredAt?: string | null;
+  deliveredByStaffId?: string | null;
   billId?: string | null;
   sessionId?: string | null;
   subtotalPaise: number;
@@ -341,7 +443,7 @@ export interface StaffAcceptOrderResult {
     id: string;
     contextId: string;
     status: 'Open' | 'Closed';
-  };
+  } | null;
   bill: {
     id: string;
     subtotalPaise: number;
@@ -462,6 +564,90 @@ export interface BulkQrExportPayload {
 export interface BulkQrExportResponse {
   contexts: ServiceContextQrDetails[];
   total: number;
+}
+
+export type StaffPaymentMethod = 'Cash' | 'Card' | 'UPI' | 'ExternalReceipt';
+
+export interface StaffBillPaymentRecord {
+  id: string;
+  billId: string;
+  outletId: string;
+  paymentMethod: StaffPaymentMethod;
+  amountPaise: number;
+  status: string;
+  referenceId?: string | null;
+  verifiedByStaffId?: string | null;
+  createdAt: string;
+  voidedAt?: string | null;
+  voidReason?: string | null;
+}
+
+export interface StaffBillSummary {
+  billId: string;
+  sessionId?: string | null;
+  outletId: string;
+  status: 'Open' | 'Closed' | string;
+  closureKind?: 'Settled' | 'WrittenOff' | null | string;
+  totalPaise: number;
+  totalValidPaymentsPaise: number;
+  totalRefundsPaise: number;
+  netValidPaymentsPaise: number;
+  remainingBalancePaise: number;
+  paymentStatus: string;
+  writtenOffAmountPaise?: number | null;
+  closedAt?: string | null;
+}
+
+export interface RecordBillPaymentPayload {
+  outlet_id: string;
+  payment_method: StaffPaymentMethod;
+  amount_paise: number;
+  reference_id?: string | null;
+  verified_by_staff_id?: string | null;
+}
+
+export interface RecordBillPaymentResponse {
+  payment: StaffBillPaymentRecord;
+  bill_summary: StaffBillSummary;
+}
+
+export interface ListBillPaymentsResponse {
+  bill_summary: StaffBillSummary;
+  payments: StaffBillPaymentRecord[];
+}
+
+export interface SettleBillPayload {
+  outlet_id: string;
+}
+
+export interface SettleBillResponse {
+  bill_summary: StaffBillSummary;
+  settled_at: string;
+}
+
+export interface WriteOffBillPayload {
+  outlet_id: string;
+  reason: string;
+  approval_request_id?: string | null;
+}
+
+export interface WriteOffBillResponse {
+  bill_summary: StaffBillSummary;
+  written_off_amount_paise: number;
+  written_off_at: string;
+  closure_reason: string;
+}
+
+export interface TurnoverServiceContextPayload {
+  outlet_id: string;
+}
+
+export interface TurnoverServiceContextResponse {
+  context_id: string;
+  label: string;
+  closed_session_id: string | null;
+  new_context_generation: number;
+  turned_over_at: string;
 }
 
 export interface StaffBootstrapProfile {
@@ -605,6 +791,49 @@ export class ApiClient {
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error?.message || `Failed to fetch published menu: HTTP ${res.status}`);
+    }
+    return await res.json();
+  }
+
+  async listUniversalCinemas(): Promise<{ cinemas: UniversalCinemaOutlet[] }> {
+    const res = await fetch(`${this.baseUrl}/customer/v1/universal/cinemas`, {
+      credentials: 'include',
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error?.message || `Failed to list universal cinemas: HTTP ${res.status}`);
+    }
+    return await res.json();
+  }
+
+  async createUniversalSession(
+    payload: CreateUniversalCinemaSessionPayload,
+  ): Promise<UniversalCinemaSessionResponse> {
+    const res = await fetch(`${this.baseUrl}/customer/v1/universal/session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      credentials: 'include',
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error?.message || `Failed to create universal session: HTTP ${res.status}`);
+    }
+    return await res.json();
+  }
+
+  async getUniversalSession(): Promise<UniversalRecoveredSessionResponse> {
+    const res = await fetch(`${this.baseUrl}/customer/v1/universal/session`, {
+      credentials: 'include',
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      const error: any = new Error(
+        err.error?.message || `Failed to recover universal session: HTTP ${res.status}`,
+      );
+      error.statusCode = res.status;
+      error.code = err.error?.code;
+      throw error;
     }
     return await res.json();
   }
@@ -766,6 +995,52 @@ export class ApiClient {
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error?.message || `Failed to list staff orders: HTTP ${res.status}`);
+    }
+
+    return await res.json();
+  }
+
+  async deliverSeatOrder(
+    outletId: string,
+    orderId: string,
+    idempotencyKey?: string,
+    staffSessionToken?: string,
+  ): Promise<{
+    order: {
+      id: string;
+      outletId: string;
+      status: string;
+      fulfillmentMode: string;
+      screenId: string | null;
+      screenLabel: string | null;
+      seatNumber: string | null;
+      deliveredAt: string | null;
+      deliveredByStaffId: string | null;
+      terminalAt: string | null;
+    };
+    idempotentReplay: boolean;
+  }> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (idempotencyKey) {
+      headers['Idempotency-Key'] = idempotencyKey;
+    }
+    if (staffSessionToken) {
+      headers['Authorization'] = `Bearer ${staffSessionToken}`;
+    }
+
+    const res = await this.staffFetch(
+      `${this.baseUrl}/staff/v1/outlets/${encodeURIComponent(outletId)}/orders/${encodeURIComponent(orderId)}/deliver`,
+      {
+        method: 'POST',
+        headers,
+      },
+    );
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error?.message || `Failed to confirm seat delivery: HTTP ${res.status}`);
     }
 
     return await res.json();
@@ -1986,6 +2261,82 @@ export class ApiClient {
     return data.outlet ?? data;
   }
 
+  async listAdminCinemaScreens(
+    outletId: string,
+    staffSessionToken?: string,
+  ): Promise<CinemaScreenAdminItem[]> {
+    const headers: Record<string, string> = {};
+    if (staffSessionToken) {
+      headers.Authorization = `Bearer ${staffSessionToken}`;
+    }
+    const res = await this.staffFetch(
+      `${this.baseUrl}/staff/v1/admin/outlets/${encodeURIComponent(outletId)}/screens`,
+      { method: 'GET', headers },
+    );
+    if (!res.ok) {
+      await this.handleApiError(res, 'Failed to load cinema screens');
+    }
+    const data = await res.json();
+    return data.screens ?? [];
+  }
+
+  async createAdminCinemaScreen(
+    outletId: string,
+    payload: { screenCode: string; screenLabel: string; isActive?: boolean },
+    staffSessionToken?: string,
+  ): Promise<CinemaScreenAdminItem> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (staffSessionToken) {
+      headers.Authorization = `Bearer ${staffSessionToken}`;
+    }
+    const res = await this.staffFetch(
+      `${this.baseUrl}/staff/v1/admin/outlets/${encodeURIComponent(outletId)}/screens`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          screen_code: payload.screenCode,
+          screen_label: payload.screenLabel,
+          ...(payload.isActive !== undefined ? { is_active: payload.isActive } : {}),
+        }),
+      },
+    );
+    if (!res.ok) {
+      await this.handleApiError(res, 'Failed to create cinema screen');
+    }
+    const data = await res.json();
+    return data.screen ?? data;
+  }
+
+  async updateAdminCinemaScreen(
+    outletId: string,
+    screenId: string,
+    payload: { screenCode?: string; screenLabel?: string; isActive?: boolean },
+    staffSessionToken?: string,
+  ): Promise<CinemaScreenAdminItem> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (staffSessionToken) {
+      headers.Authorization = `Bearer ${staffSessionToken}`;
+    }
+    const res = await this.staffFetch(
+      `${this.baseUrl}/staff/v1/admin/outlets/${encodeURIComponent(outletId)}/screens/${encodeURIComponent(screenId)}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          ...(payload.screenCode !== undefined ? { screen_code: payload.screenCode } : {}),
+          ...(payload.screenLabel !== undefined ? { screen_label: payload.screenLabel } : {}),
+          ...(payload.isActive !== undefined ? { is_active: payload.isActive } : {}),
+        }),
+      },
+    );
+    if (!res.ok) {
+      await this.handleApiError(res, 'Failed to update cinema screen');
+    }
+    const data = await res.json();
+    return data.screen ?? data;
+  }
+
   async listAdminMenuCategories(optionsOrToken?: { activeOnly?: boolean } | string, staffSessionToken?: string): Promise<any> {
     const token = typeof optionsOrToken === 'string' ? optionsOrToken : staffSessionToken;
     const activeOnly = typeof optionsOrToken === 'object' ? optionsOrToken.activeOnly : undefined;
@@ -2607,6 +2958,200 @@ export class ApiClient {
       contexts: data.contexts || [],
       total: typeof data.total === 'number' ? data.total : (data.contexts ? data.contexts.length : 0),
     };
+  }
+
+  // ── Staff POS Bill Payments, Settlement, Write-Off & Table Turnover ─────
+
+  private mapBillSummary(raw: any): StaffBillSummary {
+    return {
+      billId: raw?.bill_id ?? raw?.billId ?? raw?.id ?? '',
+      sessionId: raw?.session_id ?? raw?.sessionId ?? null,
+      outletId: raw?.outlet_id ?? raw?.outletId ?? '',
+      status: raw?.status ?? 'Open',
+      closureKind: raw?.closure_kind ?? raw?.closureKind ?? null,
+      totalPaise: Number(raw?.total_paise ?? raw?.totalPaise ?? 0),
+      totalValidPaymentsPaise: Number(raw?.total_valid_payments_paise ?? raw?.totalValidPaymentsPaise ?? 0),
+      totalRefundsPaise: Number(raw?.total_refunds_paise ?? raw?.totalRefundsPaise ?? 0),
+      netValidPaymentsPaise: Number(raw?.net_valid_payments_paise ?? raw?.netValidPaymentsPaise ?? 0),
+      remainingBalancePaise: Number(raw?.remaining_balance_paise ?? raw?.remainingBalancePaise ?? 0),
+      paymentStatus: raw?.payment_status ?? raw?.paymentStatus ?? 'Unpaid',
+      writtenOffAmountPaise: raw?.written_off_amount_paise ?? raw?.writtenOffAmountPaise ?? null,
+      closedAt: raw?.closed_at ?? raw?.closedAt ?? null,
+    };
+  }
+
+  private mapBillPayment(raw: any): StaffBillPaymentRecord {
+    return {
+      id: raw?.id ?? '',
+      billId: raw?.bill_id ?? raw?.billId ?? '',
+      outletId: raw?.outlet_id ?? raw?.outletId ?? '',
+      paymentMethod: raw?.payment_method ?? raw?.paymentMethod ?? 'Cash',
+      amountPaise: Number(raw?.amount_paise ?? raw?.amountPaise ?? 0),
+      status: raw?.status ?? 'Valid',
+      referenceId: raw?.reference_id ?? raw?.referenceId ?? null,
+      verifiedByStaffId: raw?.verified_by_staff_id ?? raw?.verifiedByStaffId ?? null,
+      createdAt: raw?.created_at ?? raw?.createdAt ?? '',
+      voidedAt: raw?.voided_at ?? raw?.voidedAt ?? null,
+      voidReason: raw?.void_reason ?? raw?.voidReason ?? null,
+    };
+  }
+
+  async listBillPayments(
+    billId: string,
+    outletId: string,
+    staffSessionToken?: string,
+  ): Promise<ListBillPaymentsResponse> {
+    const headers: Record<string, string> = {};
+    if (staffSessionToken) {
+      headers['Authorization'] = `Bearer ${staffSessionToken}`;
+    }
+
+    const res = await this.staffFetch(
+      `${this.baseUrl}/staff/v1/bills/${encodeURIComponent(billId)}/payments?outlet_id=${encodeURIComponent(outletId)}`,
+      {
+        method: 'GET',
+        headers,
+        cache: 'no-store',
+      },
+    );
+    if (!res.ok) {
+      await this.handleApiError(res, 'Failed to load bill payments');
+    }
+    const data = await res.json();
+    return {
+      bill_summary: this.mapBillSummary(data.bill_summary ?? data.billSummary ?? {}),
+      payments: Array.isArray(data.payments) ? data.payments.map((p: any) => this.mapBillPayment(p)) : [],
+    };
+  }
+
+  async recordBillPayment(
+    billId: string,
+    payload: RecordBillPaymentPayload,
+    idempotencyKey?: string,
+    staffSessionToken?: string,
+  ): Promise<RecordBillPaymentResponse> {
+    const key = idempotencyKey || crypto.randomUUID();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': key,
+    };
+    if (staffSessionToken) {
+      headers['Authorization'] = `Bearer ${staffSessionToken}`;
+    }
+
+    const res = await this.staffFetch(
+      `${this.baseUrl}/staff/v1/bills/${encodeURIComponent(billId)}/payments`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      },
+    );
+    if (!res.ok) {
+      await this.handleApiError(res, 'Failed to record bill payment');
+    }
+    const data = await res.json();
+    return {
+      payment: this.mapBillPayment(data.payment ?? {}),
+      bill_summary: this.mapBillSummary(data.bill_summary ?? data.billSummary ?? {}),
+    };
+  }
+
+  async settleBill(
+    billId: string,
+    payload: SettleBillPayload,
+    idempotencyKey?: string,
+    staffSessionToken?: string,
+  ): Promise<SettleBillResponse> {
+    const key = idempotencyKey || crypto.randomUUID();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': key,
+    };
+    if (staffSessionToken) {
+      headers['Authorization'] = `Bearer ${staffSessionToken}`;
+    }
+
+    const res = await this.staffFetch(
+      `${this.baseUrl}/staff/v1/bills/${encodeURIComponent(billId)}/settle`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      },
+    );
+    if (!res.ok) {
+      await this.handleApiError(res, 'Failed to settle bill');
+    }
+    const data = await res.json();
+    return {
+      bill_summary: this.mapBillSummary(data.bill_summary ?? data.billSummary ?? {}),
+      settled_at: data.settled_at ?? data.settledAt ?? '',
+    };
+  }
+
+  async writeOffBill(
+    billId: string,
+    payload: WriteOffBillPayload,
+    idempotencyKey?: string,
+    staffSessionToken?: string,
+  ): Promise<WriteOffBillResponse> {
+    const key = idempotencyKey || crypto.randomUUID();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': key,
+    };
+    if (staffSessionToken) {
+      headers['Authorization'] = `Bearer ${staffSessionToken}`;
+    }
+
+    const res = await this.staffFetch(
+      `${this.baseUrl}/staff/v1/bills/${encodeURIComponent(billId)}/write-off`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      },
+    );
+    if (!res.ok) {
+      await this.handleApiError(res, 'Failed to write off bill');
+    }
+    const data = await res.json();
+    return {
+      bill_summary: this.mapBillSummary(data.bill_summary ?? data.billSummary ?? {}),
+      written_off_amount_paise: Number(data.written_off_amount_paise ?? data.writtenOffAmountPaise ?? 0),
+      written_off_at: data.written_off_at ?? data.writtenOffAt ?? '',
+      closure_reason: data.closure_reason ?? data.closureReason ?? '',
+    };
+  }
+
+  async turnoverServiceContext(
+    contextId: string,
+    payload: TurnoverServiceContextPayload,
+    idempotencyKey?: string,
+    staffSessionToken?: string,
+  ): Promise<TurnoverServiceContextResponse> {
+    const key = idempotencyKey || crypto.randomUUID();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': key,
+    };
+    if (staffSessionToken) {
+      headers['Authorization'] = `Bearer ${staffSessionToken}`;
+    }
+
+    const res = await this.staffFetch(
+      `${this.baseUrl}/staff/v1/service-contexts/${encodeURIComponent(contextId)}/turnover`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      },
+    );
+    if (!res.ok) {
+      await this.handleApiError(res, 'Failed to turn over service context');
+    }
+    return await res.json();
   }
 
   // ───────────────────────────────────────────────────────────────────────────

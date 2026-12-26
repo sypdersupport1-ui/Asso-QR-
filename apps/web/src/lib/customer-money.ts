@@ -284,7 +284,25 @@ export function isTerminalOrderStatus(status: string): boolean {
   return status === 'Completed' || status === 'Cancelled' || status === 'Expired' || status === 'Rejected';
 }
 
-export function mapOrderStatusToCustomerView(status: string): CustomerOrderStatusView {
+export interface CustomerOrderStatusContext {
+  fulfillmentMode?: string | null | undefined;
+  kitchenHandoverCompleted?: boolean | undefined;
+  screenLabel?: string | null | undefined;
+  seatNumber?: string | null | undefined;
+}
+
+export function mapOrderStatusToCustomerView(
+  status: string,
+  context?: CustomerOrderStatusContext,
+): CustomerOrderStatusView {
+  const isSeatDelivery = context?.fulfillmentMode === 'SeatDelivery';
+  const destinationLabel = [
+    context?.screenLabel || null,
+    context?.seatNumber ? `Seat ${context.seatNumber}` : null,
+  ]
+    .filter(Boolean)
+    .join(', ');
+
   switch (status) {
     case 'AwaitingPayment':
       return {
@@ -303,6 +321,17 @@ export function mapOrderStatusToCustomerView(status: string): CustomerOrderStatu
         tone: 'info',
       };
     case 'Released':
+      if (isSeatDelivery && context?.kitchenHandoverCompleted) {
+        return {
+          label: 'Out for Delivery',
+          subtitle: destinationLabel
+            ? `Your order is on its way to ${destinationLabel}.`
+            : 'Your order has left the kitchen and is out for seat delivery.',
+          activeStepIndex: 3,
+          isTerminal: false,
+          tone: 'info',
+        };
+      }
       return {
         label: 'Order Accepted',
         subtitle: 'Confirmed! Your order has been sent to the kitchen.',
@@ -327,6 +356,17 @@ export function mapOrderStatusToCustomerView(status: string): CustomerOrderStatu
         tone: 'success',
       };
     case 'Completed':
+      if (isSeatDelivery) {
+        return {
+          label: 'Delivered to your seat',
+          subtitle: destinationLabel
+            ? `Delivered to ${destinationLabel}. Enjoy the show!`
+            : 'Delivered to your seat. Enjoy the show!',
+          activeStepIndex: 4,
+          isTerminal: true,
+          tone: 'success',
+        };
+      }
       return {
         label: 'Order Completed',
         subtitle: 'Thank you for dining with us! Enjoy your meal.',

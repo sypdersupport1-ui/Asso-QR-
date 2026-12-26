@@ -49,6 +49,9 @@ export interface KdsTicket {
   id: string;
   dailyOrderNumber?: number | string;
   contextLabel?: string;
+  screenLabel?: string | null;
+  seatNumber?: string | null;
+  fulfillmentMode?: string | null;
   isRush?: boolean;
   status: 'New' | 'Preparing' | 'Ready' | 'HandedOver' | 'Cancelled';
   createdAt: string;
@@ -500,13 +503,29 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
                       borderBottom: '1px solid #334155',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                       <span style={{ fontSize: '16px', fontWeight: 800, color: '#f8fafc' }}>
                         #{orderNum}
                       </span>
-                      <span style={{ fontSize: '12px', color: '#94a3b8' }}>
-                        {ticket.contextLabel ?? 'Table'}
-                      </span>
+                      {ticket.seatNumber ? (
+                        <span
+                          data-testid={`kds-ticket-cinema-destination-${ticket.id}`}
+                          style={{
+                            background: '#3730a3',
+                            color: '#e0e7ff',
+                            fontSize: '11px',
+                            fontWeight: 800,
+                            padding: '2px 8px',
+                            borderRadius: '4px',
+                          }}
+                        >
+                          🎬 {ticket.screenLabel ?? 'Screen'} • Seat {ticket.seatNumber}
+                        </span>
+                      ) : (
+                        <span style={{ fontSize: '12px', color: '#94a3b8' }}>
+                          {ticket.contextLabel ?? 'Table'}
+                        </span>
+                      )}
                       {isRush && (
                         <span
                           data-testid="rush-badge"
