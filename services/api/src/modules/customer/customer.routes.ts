@@ -157,9 +157,14 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
       );
 
       // HttpOnly Cookie Transport (DECISION Q-SP11A)
+      const isGuestCookieSecure =
+        process.env.GUEST_SESSION_COOKIE_SECURE === 'true' ||
+        (process.env.GUEST_SESSION_COOKIE_SECURE !== 'false' &&
+          process.env.NODE_ENV === 'production');
       reply.header(
         'Set-Cookie',
-        `asso_guest_session=${guestSession.token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=7200${process.env.NODE_ENV === 'production' ? '; Secure' : ''
+        `asso_guest_session=${guestSession.token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=7200${
+          isGuestCookieSecure ? '; Secure' : ''
         }`,
       );
 
@@ -273,10 +278,14 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
       reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
       reply.header('Pragma', 'no-cache');
       reply.header('Referrer-Policy', 'no-referrer');
+      const isGuestCookieSecure =
+        process.env.GUEST_SESSION_COOKIE_SECURE === 'true' ||
+        (process.env.GUEST_SESSION_COOKIE_SECURE !== 'false' &&
+          process.env.NODE_ENV === 'production');
       reply.header(
         'Set-Cookie',
         `asso_guest_session=${sessionResult.token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=7200${
-          process.env.NODE_ENV === 'production' ? '; Secure' : ''
+          isGuestCookieSecure ? '; Secure' : ''
         }`,
       );
 
