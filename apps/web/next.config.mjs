@@ -13,6 +13,11 @@ const nextConfig = {
     ignoreDuringBuilds: true,
   },
   async rewrites() {
+    // Under Vercel Services, top-level vercel.json routes API paths directly to `api`.
+    // Skip Next.js proxy rewrites on Vercel unless INTERNAL_API_URL is explicitly provided.
+    if (process.env.VERCEL === '1' && !process.env.INTERNAL_API_URL) {
+      return [];
+    }
     const apiBase = (
       process.env.INTERNAL_API_URL ||
       process.env.NEXT_PUBLIC_API_URL ||

@@ -9,6 +9,7 @@ import { drizzle } from 'drizzle-orm/pglite';
 import { sql } from 'drizzle-orm';
 import handler, { getVercelServer, resetVercelServerForTests } from '../vercel.ts';
 import { validateKeyConfig, getEncryptionKey } from '../domain/qr-crypto.ts';
+import { resolveSupabaseCaCert } from '../infra/db.ts';
 import { provisionDefaultFinanceRolePermissions } from '../domain/rbac-service.ts';
 
 const MIGRATIONS_DIR = path.resolve('packages/db/migrations');
@@ -164,10 +165,30 @@ describe('Vercel Services configuration and Fastify serverless handler', () => {
     }
   });
 
-  it('defines valid split-project services/api/vercel.json without root Vercel Services conflict', () => {
-    assert.equal(fs.existsSync(path.resolve('vercel.json')), false, 'Root vercel.json must not exist in split-project mode');
-    const config = JSON.parse(fs.readFileSync(path.resolve('services/api/vercel.json'), 'utf8'));
-    assert.equal(config.functions['src/server.ts'].maxDuration, 30);
+  it('defines valid root vercel.json Services routing without capturing Next.js pages', () => {
+    assert.equal(fs.existsSync(path.resolve('services/api/vercel.json')), false, 'Nested services/api/vercel.json must not conflict with root Vercel Services');
+    const config = JSON.parse(fs.readFileSync(path.resolve('vercel.json'), 'utf8'));
+    assert.equal(config.services.web.root, 'apps/web');
+    assert.equal(config.services.web.framework, 'nextjs');
+    assert.equal(config.services.api.root, 'services/api');
+    assert.equal(config.services.api.runtime, 'node');
+    assert.equal(config.services.api.entrypoint, 'src/server.ts');
+    assert.equal(config.services.api.devCommand, 'node src/server.ts');
+    assert.deepEqual(config.regions, ['bom1']);
+    assert.equal(config.services.api.functions['src/server.ts'].maxDuration, 30);
+    assert.equal(config.services.api.functions['src/server.ts'].includeFiles, 'certs/**');
+    const caPem = resolveSupabaseCaCert();
+    assert.match(caPem, /BEGIN CERTIFICATE/);
+
+    const sources = config.rewrites.map((r) => [r.source, r.destination.service]);
+    assert.deepEqual(sources, [
+      ['/health', 'api'],
+      ['/healthz', 'api'],
+      ['/customer/v1/(.*)', 'api'],
+      ['/staff/v1/(.*)', 'api'],
+      ['/admin/v1/(.*)', 'api'],
+      ['/(.*)', 'web'],
+    ]);
   });
 
   it('resets cached serverPromise if initialization fails so subsequent calls can recover', async () => {

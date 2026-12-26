@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { Pool, type PoolConfig } from 'pg';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
@@ -28,7 +29,25 @@ export interface DatabaseConfig {
   max?: number;
   idleTimeoutMillis?: number;
   connectionTimeoutMillis?: number;
-  ssl?: boolean | { rejectUnauthorized: boolean };
+  ssl?: boolean | { rejectUnauthorized: boolean; ca?: string | string[] };
+}
+
+const BUNDLED_SUPABASE_CA_URL = new URL('../../certs/supabase-ca.crt', import.meta.url);
+
+/**
+ * Resolves the explicit Supabase Root CA certificate for non-local TLS connections.
+ * Preserves `rejectUnauthorized: true` and hostname verification.
+ */
+export function resolveSupabaseCaCert(): string {
+  const envCa = process.env.SUPABASE_DB_CA_CERT?.trim();
+  if (envCa) {
+    return envCa.replace(/\\n/g, '\n');
+  }
+  const pem = fs.readFileSync(BUNDLED_SUPABASE_CA_URL, 'utf8').trim();
+  if (!pem.includes('BEGIN CERTIFICATE')) {
+    throw new Error('DatabaseInitializationError: Bundled Supabase CA certificate is invalid.');
+  }
+  return pem;
 }
 
 /**
@@ -65,12 +84,34 @@ export function initDatabase(config?: DatabaseConfig): { pool: Pool; db: NodePgD
     });
   }
 
+  const sslConfig =
+    config?.ssl ??
+    (isLocal
+      ? false
+      : {
+          rejectUnauthorized: true,
+          ca: resolveSupabaseCaCert(),
+        });
+
+  // pg-connection-string overrides PoolConfig.ssl (dropping custom `ca`) when `sslmode=` is present in the URL.
+  // Strip `sslmode` from the Pool URL only after validateDevelopmentDatabaseTarget() when explicit `ca` is supplied.
+  let poolConnectionString = connectionString;
+  if (typeof sslConfig === 'object' && sslConfig.ca) {
+    try {
+      const sanitizedUrl = new URL(connectionString);
+      sanitizedUrl.searchParams.delete('sslmode');
+      poolConnectionString = sanitizedUrl.toString();
+    } catch {
+      poolConnectionString = connectionString;
+    }
+  }
+
   const poolConfig: PoolConfig = {
-    connectionString,
+    connectionString: poolConnectionString,
     max: config?.max ?? 20,
     idleTimeoutMillis: config?.idleTimeoutMillis ?? 30000,
     connectionTimeoutMillis: config?.connectionTimeoutMillis ?? 5000,
-    ssl: config?.ssl ?? (isLocal ? false : { rejectUnauthorized: true }),
+    ssl: sslConfig,
   };
 
   try {
