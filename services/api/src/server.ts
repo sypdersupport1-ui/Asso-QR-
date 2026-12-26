@@ -2,6 +2,8 @@ import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastif
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import crypto from 'node:crypto';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import databasePlugin, { type FastifyDatabasePluginOptions } from './plugins/database.ts';
 import { registerErrorHandler, DomainError } from './plugins/error-handler.ts';
 import { SupabaseJwtVerifier, type JwtVerifierOptions } from './infra/jwt-verifier.ts';
@@ -255,8 +257,8 @@ export async function startServer(
   }
 }
 
-// Direct invocation check
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Direct invocation check (safe with relative paths and spaces in workspace path)
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const port = parseInt(process.env.PORT || '3001', 10);
   startServer(port);
 }

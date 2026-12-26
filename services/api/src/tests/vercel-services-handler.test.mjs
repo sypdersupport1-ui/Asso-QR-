@@ -8,6 +8,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
 import { sql } from 'drizzle-orm';
 import handler, { getVercelServer, resetVercelServerForTests } from '../vercel.ts';
+import { validateKeyConfig, getEncryptionKey } from '../domain/qr-crypto.ts';
 import { provisionDefaultFinanceRolePermissions } from '../domain/rbac-service.ts';
 
 const MIGRATIONS_DIR = path.resolve('packages/db/migrations');
@@ -68,8 +69,8 @@ describe('Vercel Services configuration and Fastify serverless handler', () => {
       TRUST_PROXY: process.env.TRUST_PROXY,
     };
 
-    process.env.ASSO_QR_ENCRYPTION_KEY_V1 = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
-    process.env.ASSO_DEPLOY_ENV = 'staging';
+    process.env.ASSO_QR_ENCRYPTION_KEY_V1 = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+    process.env.ASSO_DEPLOY_ENV = 'demo';
     process.env.CORS_ALLOWED_ORIGINS = 'https://asso-qr.vercel.app';
     process.env.STAFF_SESSION_COOKIE_SECURE = 'true';
     process.env.GUEST_SESSION_COOKIE_SECURE = 'true';
@@ -170,6 +171,8 @@ describe('Vercel Services configuration and Fastify serverless handler', () => {
     assert.equal(config.services.api.root, 'services/api');
     assert.equal(config.services.api.runtime, 'node');
     assert.equal(config.services.api.entrypoint, 'src/vercel.ts');
+    assert.equal(config.services.api.maxDuration, undefined);
+    assert.equal(config.services.api.functions['src/vercel.ts'].maxDuration, 30);
 
     const sources = config.rewrites.map((r) => [r.source, r.destination.service]);
     assert.deepEqual(sources, [
@@ -325,5 +328,45 @@ describe('Vercel Services configuration and Fastify serverless handler', () => {
     assert.equal(kdsRes.status, 200);
     const kdsBody = await kdsRes.json();
     assert.ok(Array.isArray(kdsBody.tickets));
+  });
+
+  it('enforces NODE_ENV=production + ASSO_DEPLOY_ENV=demo key rules without weakening Production KMS', () => {
+    const savedNodeEnv = process.env.NODE_ENV;
+    const savedDeployEnv = process.env.ASSO_DEPLOY_ENV;
+    const savedKey = process.env.ASSO_QR_ENCRYPTION_KEY_V1;
+    const savedKms = process.env.ASSO_QR_KMS_PROVIDER;
+
+    try {
+      process.env.NODE_ENV = 'production';
+      process.env.ASSO_DEPLOY_ENV = 'demo';
+      delete process.env.ASSO_QR_KMS_PROVIDER;
+
+      // 1. Dedicated non-fallback key in Demo with NODE_ENV=production succeeds
+      process.env.ASSO_QR_ENCRYPTION_KEY_V1 = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+      validateKeyConfig();
+      assert.equal(getEncryptionKey(1).toString('hex'), process.env.ASSO_QR_ENCRYPTION_KEY_V1);
+
+      // 2. Fallback dev key is forbidden in Demo
+      process.env.ASSO_QR_ENCRYPTION_KEY_V1 = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      assert.throws(() => validateKeyConfig(), /fallback encryption key is forbidden/i);
+
+      // 3. Missing key is forbidden in Demo
+      delete process.env.ASSO_QR_ENCRYPTION_KEY_V1;
+      assert.throws(() => validateKeyConfig(), /demo startup halted/i);
+
+      // 4. Production (without ASSO_DEPLOY_ENV=demo) still requires KMS even with a 64-char env key
+      delete process.env.ASSO_DEPLOY_ENV;
+      process.env.ASSO_QR_ENCRYPTION_KEY_V1 = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+      assert.throws(() => validateKeyConfig(), /Approved Cloud KMS provider/i);
+    } finally {
+      if (savedNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = savedNodeEnv;
+      if (savedDeployEnv === undefined) delete process.env.ASSO_DEPLOY_ENV;
+      else process.env.ASSO_DEPLOY_ENV = savedDeployEnv;
+      if (savedKey === undefined) delete process.env.ASSO_QR_ENCRYPTION_KEY_V1;
+      else process.env.ASSO_QR_ENCRYPTION_KEY_V1 = savedKey;
+      if (savedKms === undefined) delete process.env.ASSO_QR_KMS_PROVIDER;
+      else process.env.ASSO_QR_KMS_PROVIDER = savedKms;
+    }
   });
 });

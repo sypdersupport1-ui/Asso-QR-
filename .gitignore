@@ -58,6 +58,8 @@ Thumbs.db
 ehthumbs.db
 
 # ─── Temporary / scratch ─────────────────────────────────────────────────────
+.vercel/
+**/.vercel/
 *.tmp
 *.temp
 .cache/

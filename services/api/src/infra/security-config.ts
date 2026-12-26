@@ -17,7 +17,7 @@ export interface RateLimitSecurityConfig {
   staffLogin: RouteRateLimitValues;
 }
 
-const DEPLOYED_ENV_NAMES = new Set(['production', 'staging', 'uat']);
+const DEPLOYED_ENV_NAMES = new Set(['production', 'staging', 'uat', 'demo']);
 
 function isDeployedEnvironment(): boolean {
   const nodeEnv = (process.env.NODE_ENV || '').trim().toLowerCase();

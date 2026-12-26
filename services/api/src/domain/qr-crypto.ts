@@ -30,10 +30,18 @@ export const APPROVED_KMS_PROVIDERS = [
 export type ApprovedKmsProvider = (typeof APPROVED_KMS_PROVIDERS)[number];
 
 // 256-bit (32 bytes) deterministic fallback key for isolated local development and testing only
-const DEFAULT_DEV_ENCRYPTION_KEY = Buffer.from(
-  '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-  'hex',
-);
+const DEFAULT_DEV_ENCRYPTION_KEY_HEX =
+  '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const DEFAULT_DEV_ENCRYPTION_KEY = Buffer.from(DEFAULT_DEV_ENCRYPTION_KEY_HEX, 'hex');
+
+const NON_PROD_DEPLOY_ENVS = new Set(['demo', 'staging', 'uat']);
+
+function getCryptoEnvState() {
+  const deployEnv = (process.env.ASSO_DEPLOY_ENV || '').trim().toLowerCase();
+  const isNonProdDeploy = NON_PROD_DEPLOY_ENVS.has(deployEnv);
+  const isProduction = process.env.NODE_ENV === 'production' && !isNonProdDeploy;
+  return { deployEnv, isNonProdDeploy, isProduction };
+}
 
 export interface QrCryptoMetadata {
   tenantId: string;
@@ -57,7 +65,7 @@ export interface EncryptedQrRecord {
  * Environment-injected keys alone cannot authorize production startup.
  */
 export function validateKeyConfig(): void {
-  const isProduction = process.env.NODE_ENV === 'production';
+  const { deployEnv, isNonProdDeploy, isProduction } = getCryptoEnvState();
   const kmsProvider = process.env.ASSO_QR_KMS_PROVIDER;
   const envKey = process.env.ASSO_QR_ENCRYPTION_KEY_V1 || process.env.ASSO_QR_ENCRYPTION_KEY;
 
@@ -74,8 +82,19 @@ export function validateKeyConfig(): void {
         'FATAL: Production startup halted. ASSO_QR_ENCRYPTION_KEY_V1 must be a valid 256-bit hex string (64 characters).',
       );
     }
+  } else if (isNonProdDeploy) {
+    if (!envKey || envKey.length !== 64) {
+      throw new Error(
+        `FATAL: ${deployEnv} startup halted. A dedicated 64-character hex ASSO_QR_ENCRYPTION_KEY_V1 is mandatory; development fallback keys are forbidden.`,
+      );
+    }
+    if (envKey.toLowerCase() === DEFAULT_DEV_ENCRYPTION_KEY_HEX) {
+      throw new Error(
+        `FATAL: ${deployEnv} startup halted. The deterministic development fallback encryption key is forbidden outside local development/test.`,
+      );
+    }
   } else {
-    // Non-production environment
+    // Local development / test environment
     if (envKey && envKey.length !== 64) {
       throw new Error(
         'Invalid ASSO_QR_ENCRYPTION_KEY_V1: must be a 64-character hex string (256-bit).',
@@ -104,7 +123,7 @@ export function validateKeyConfig(): void {
  * Production NEVER returns deterministic development fallback keys.
  */
 export function getEncryptionKey(version = 1): Buffer {
-  const isProduction = process.env.NODE_ENV === 'production';
+  const { deployEnv, isNonProdDeploy, isProduction } = getCryptoEnvState();
   const kmsProvider = process.env.ASSO_QR_KMS_PROVIDER;
   const envKey =
     process.env[`ASSO_QR_ENCRYPTION_KEY_V${version}`] || process.env.ASSO_QR_ENCRYPTION_KEY;
@@ -125,6 +144,17 @@ export function getEncryptionKey(version = 1): Buffer {
       `KMS key for version ${version} could not be resolved from provider ${kmsProvider}`,
       500,
     );
+  }
+
+  if (isNonProdDeploy) {
+    if (!envKey || envKey.length !== 64 || envKey.toLowerCase() === DEFAULT_DEV_ENCRYPTION_KEY_HEX) {
+      throw new DomainError(
+        'encryption_key_missing',
+        `Dedicated 64-character hex encryption key is mandatory in ${deployEnv}; development fallback keys are forbidden`,
+        500,
+      );
+    }
+    return Buffer.from(envKey, 'hex');
   }
 
   // Non-production: check environment-injected key

@@ -9,7 +9,12 @@
       "root": "services/api",
       "runtime": "node",
       "entrypoint": "src/vercel.ts",
-      "maxDuration": 30
+      "devCommand": "node src/server.ts",
+      "functions": {
+        "src/vercel.ts": {
+          "maxDuration": 30
+        }
+      }
     }
   },
   "rewrites": [
