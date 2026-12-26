@@ -66,6 +66,7 @@ export async function resolveQrContext(
           "id",
           "label",
           "context_type",
+          "context_generation",
           "is_active"
         FROM "service_contexts"
         WHERE "id" = ${qrMeta.contextId}::uuid
@@ -83,6 +84,14 @@ export async function resolveQrContext(
         );
       }
       const scRow = contextRows[0];
+      const contextGeneration = Number(scRow.context_generation);
+      if (!Number.isInteger(contextGeneration) || contextGeneration <= 0) {
+        throw new DomainError(
+          'invalid_context_generation',
+          'Service context has an invalid generation',
+          500,
+        );
+      }
 
       // Check if an active open session exists (READ-ONLY inspection; strictly no session creation!)
       const sessionRes: any = await tx.execute(sql`
@@ -121,6 +130,7 @@ export async function resolveQrContext(
           id: scRow.id,
           label: scRow.label,
           type: scRow.context_type as 'DineIn' | 'Counter' | 'Takeaway',
+          contextGeneration,
         },
         activeSession,
       };

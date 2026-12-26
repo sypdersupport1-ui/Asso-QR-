@@ -1585,6 +1585,61 @@ export async function logKitchenWasteOperation(
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
+const EXPEDITER_HANDOVER_AUTHORIZED_ROLES = new Set([
+  'RestaurantManager',
+  'ShiftSupervisor',
+  'BusinessOwner',
+]);
+
+function isAuthorizedHandoverRole(params: {
+  tenantId: string;
+  outletId: string;
+  actorTenantId?: string | undefined;
+  actorRole: string;
+  actorRoles?: string[] | undefined;
+  dynamicRoleAssignments?:
+  | Array<{
+    roleName: string;
+    isSystemTemplate: boolean;
+    outletId: string | null;
+  }>
+  | undefined;
+}): boolean {
+  const { tenantId, outletId, actorTenantId, actorRole, actorRoles, dynamicRoleAssignments } = params;
+
+  if (actorTenantId !== undefined && actorTenantId !== tenantId) {
+    return false;
+  }
+
+  if (EXPEDITER_HANDOVER_AUTHORIZED_ROLES.has(actorRole)) {
+    return true;
+  }
+
+  if (Array.isArray(dynamicRoleAssignments)) {
+    const matchedAssignment = dynamicRoleAssignments.some((assignment) => {
+      if (assignment.outletId !== null && assignment.outletId !== outletId) {
+        return false;
+      }
+      if (assignment.roleName === 'BusinessOwner' || assignment.roleName === 'Business Owner') {
+        return assignment.isSystemTemplate === true;
+      }
+      return EXPEDITER_HANDOVER_AUTHORIZED_ROLES.has(assignment.roleName);
+    });
+    if (matchedAssignment) {
+      return true;
+    }
+  }
+
+  if (Array.isArray(actorRoles)) {
+    return actorRoles.some(
+      (roleName) =>
+        EXPEDITER_HANDOVER_AUTHORIZED_ROLES.has(roleName) || roleName === 'Business Owner',
+    );
+  }
+
+  return false;
+}
+
 /**
  * Handover individual ticket item to guest or runner.
  * Enforces SP-20.2 handover authority (EXPEDITER_CONTROLLED vs STATION_DIRECT).
@@ -1598,10 +1653,30 @@ export async function handoverKitchenTicketItemOperation(
     ticketItemId: string;
     handoverQuantity: number;
     actorStaffId: string;
+    actorTenantId?: string | undefined;
     actorRole: string;
+    actorRoles?: string[] | undefined;
+    dynamicRoleAssignments?:
+    | Array<{
+      roleName: string;
+      isSystemTemplate: boolean;
+      outletId: string | null;
+    }>
+    | undefined;
   },
 ): Promise<KitchenTicketView> {
-  const { tenantId, outletId, ticketId, ticketItemId, handoverQuantity, actorStaffId, actorRole } = params;
+  const {
+    tenantId,
+    outletId,
+    ticketId,
+    ticketItemId,
+    handoverQuantity,
+    actorStaffId,
+    actorTenantId,
+    actorRole,
+    actorRoles,
+    dynamicRoleAssignments,
+  } = params;
 
   if (!handoverQuantity || handoverQuantity <= 0 || !Number.isInteger(handoverQuantity)) {
     throw new DomainError('invalid_quantity', 'Handover quantity must be a positive integer', 400);
@@ -1630,7 +1705,14 @@ export async function handoverKitchenTicketItemOperation(
 
   // Enforce Expediter vs Station Direct authority
   if (handoverMode === 'EXPEDITER_CONTROLLED') {
-    const isAuthorizedRole = ['RestaurantManager', 'ShiftSupervisor', 'BusinessOwner'].includes(actorRole);
+    const isAuthorizedRole = isAuthorizedHandoverRole({
+      tenantId,
+      outletId,
+      actorTenantId,
+      actorRole,
+      actorRoles,
+      dynamicRoleAssignments,
+    });
     const isExpediterStation = preLookup.station_type === 'EXPEDITER';
 
     if (!isAuthorizedRole && !isExpediterStation) {
@@ -1778,10 +1860,28 @@ export async function handoverKitchenTicketOperation(
     outletId: string;
     ticketId: string;
     actorStaffId: string;
+    actorTenantId?: string | undefined;
     actorRole: string;
+    actorRoles?: string[] | undefined;
+    dynamicRoleAssignments?:
+    | Array<{
+      roleName: string;
+      isSystemTemplate: boolean;
+      outletId: string | null;
+    }>
+    | undefined;
   },
 ): Promise<KitchenTicketView> {
-  const { tenantId, outletId, ticketId, actorStaffId, actorRole } = params;
+  const {
+    tenantId,
+    outletId,
+    ticketId,
+    actorStaffId,
+    actorTenantId,
+    actorRole,
+    actorRoles,
+    dynamicRoleAssignments,
+  } = params;
 
   // Step 1: Pre-lookup
   const preLookupRes: any = await tx.execute(sql`
@@ -1805,7 +1905,14 @@ export async function handoverKitchenTicketOperation(
   const handoverMode = (outRes.rows || outRes)[0]?.kds_handover_mode || 'EXPEDITER_CONTROLLED';
 
   if (handoverMode === 'EXPEDITER_CONTROLLED') {
-    const isAuthorizedRole = ['RestaurantManager', 'ShiftSupervisor', 'BusinessOwner'].includes(actorRole);
+    const isAuthorizedRole = isAuthorizedHandoverRole({
+      tenantId,
+      outletId,
+      actorTenantId,
+      actorRole,
+      actorRoles,
+      dynamicRoleAssignments,
+    });
     const isExpediterStation = preLookup.station_type === 'EXPEDITER';
 
     if (!isAuthorizedRole && !isExpediterStation) {
@@ -1957,7 +2064,29 @@ export async function deriveOrderCompletionAtomic(
 
   if (totalAwaiting === 0) {
     if (totalHandedOver > 0) {
-      // Completed!
+      // Check if order is cinema SeatDelivery: kitchen HandedOver means handed to runner, NOT delivered to seat.
+      const fmColRes: any = await tx.execute(sql`
+        SELECT COUNT(*)::int AS cnt
+        FROM pg_attribute
+        WHERE attrelid = 'orders'::regclass
+          AND attname = 'fulfillment_mode'
+          AND NOT attisdropped
+      `);
+      const hasFulfillmentMode = Number((fmColRes.rows || fmColRes)[0]?.cnt ?? 0) === 1;
+      if (hasFulfillmentMode) {
+        const orderFmRes: any = await tx.execute(sql`
+          SELECT "fulfillment_mode"
+          FROM "orders"
+          WHERE "tenant_id" = ${tenantId}::uuid
+            AND "id" = ${orderId}::uuid
+        `);
+        const fulfillmentMode = (orderFmRes.rows || orderFmRes)[0]?.fulfillment_mode ?? null;
+        if (fulfillmentMode === 'SeatDelivery') {
+          return { orderId, status: 'Released' };
+        }
+      }
+
+      // Restaurant / non-SeatDelivery: Completed!
       await tx.execute(sql`
         UPDATE orders
         SET status = 'Completed',
@@ -1996,10 +2125,21 @@ export async function getKitchenTicketByIdAtomic(
   outletId: string,
   ticketId: string,
 ): Promise<KitchenTicketView> {
+  const cinemaColRes: any = await tx.execute(sql`
+    SELECT COUNT(*)::int AS cnt
+    FROM pg_attribute
+    WHERE attrelid = 'orders'::regclass
+      AND attname IN ('screen_label', 'seat_number', 'fulfillment_mode')
+      AND NOT attisdropped
+  `);
+  const hasCinemaCols = Number((cinemaColRes.rows || cinemaColRes)[0]?.cnt ?? 0) === 3;
+
   const ticketRes: any = await tx.execute(sql`
     SELECT kt.*, ks.station_name, ks.station_code
+      ${hasCinemaCols ? sql`, o.screen_label, o.seat_number, o.fulfillment_mode` : sql``}
     FROM kitchen_tickets kt
     JOIN kitchen_stations ks ON ks.id = kt.station_id
+    ${hasCinemaCols ? sql`LEFT JOIN orders o ON o.tenant_id = kt.tenant_id AND o.id = kt.order_id` : sql``}
     WHERE kt.tenant_id = ${tenantId}::uuid
       AND kt.outlet_id = ${outletId}::uuid
       AND kt.id = ${ticketId}::uuid
@@ -2034,6 +2174,9 @@ export async function getKitchenTicketByIdAtomic(
     terminalAt: ticket.terminal_at ? new Date(ticket.terminal_at).toISOString() : null,
     lastActorStaffId: ticket.last_actor_staff_id,
     isRush: Boolean(ticket.is_rush),
+    screenLabel: ticket.screen_label ?? null,
+    seatNumber: ticket.seat_number ?? null,
+    fulfillmentMode: ticket.fulfillment_mode ?? null,
     items: items.map((i: any) => ({
       id: i.id,
       tenantId: i.tenant_id,
@@ -2074,10 +2217,21 @@ export async function listKitchenTicketsOperation(
   const status = options?.status;
   const businessDate = options?.businessDate;
 
+  const cinemaColRes: any = await tx.execute(sql`
+    SELECT COUNT(*)::int AS cnt
+    FROM pg_attribute
+    WHERE attrelid = 'orders'::regclass
+      AND attname IN ('screen_label', 'seat_number', 'fulfillment_mode')
+      AND NOT attisdropped
+  `);
+  const hasCinemaCols = Number((cinemaColRes.rows || cinemaColRes)[0]?.cnt ?? 0) === 3;
+
   const ticketsRes: any = await tx.execute(sql`
     SELECT kt.*, ks.station_name, ks.station_code
+      ${hasCinemaCols ? sql`, o.screen_label, o.seat_number, o.fulfillment_mode` : sql``}
     FROM kitchen_tickets kt
     JOIN kitchen_stations ks ON ks.id = kt.station_id
+    ${hasCinemaCols ? sql`LEFT JOIN orders o ON o.tenant_id = kt.tenant_id AND o.id = kt.order_id` : sql``}
     WHERE kt.tenant_id = ${principal.tenantId}::uuid
       AND kt.outlet_id = ${outletId}::uuid
       ${stationId ? sql`AND kt.station_id = ${stationId}::uuid` : sql``}
@@ -2143,6 +2297,9 @@ export async function listKitchenTicketsOperation(
     terminalAt: t.terminal_at ? new Date(t.terminal_at).toISOString() : null,
     lastActorStaffId: t.last_actor_staff_id,
     isRush: Boolean(t.is_rush),
+    screenLabel: t.screen_label ?? null,
+    seatNumber: t.seat_number ?? null,
+    fulfillmentMode: t.fulfillment_mode ?? null,
     items: itemsByTicket.get(t.id) || [],
     createdAt: t.created_at?.toISOString?.() || String(t.created_at),
     updatedAt: t.updated_at?.toISOString?.() || String(t.updated_at),

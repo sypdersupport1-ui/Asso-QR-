@@ -18,6 +18,9 @@ import {
   listOutletsOperation,
   getOutletOperation,
   updateOutletOperation,
+  listCinemaScreensOperation,
+  createCinemaScreenOperation,
+  updateCinemaScreenOperation,
   listMenuCategoriesOperation,
   createMenuCategoryOperation,
   updateMenuCategoryOperation,
@@ -139,6 +142,8 @@ export const adminRoutes: FastifyPluginAsync = async (fastify) => {
           business_day_cutoff_time?: string;
           primary_kitchen_station_id?: string | null;
           kds_handover_mode?: 'EXPEDITER_CONTROLLED' | 'STATION_DIRECT';
+          universal_cinema_enabled?: boolean;
+          universalCinemaEnabled?: boolean;
           is_active?: boolean;
         };
       }>,
@@ -155,8 +160,15 @@ export const adminRoutes: FastifyPluginAsync = async (fastify) => {
         business_day_cutoff_time: cutoff,
         primary_kitchen_station_id: primaryStationId,
         kds_handover_mode: handoverMode,
+        universal_cinema_enabled: universalCinemaEnabledSnake,
+        universalCinemaEnabled: universalCinemaEnabledCamel,
         is_active: isActive,
       } = request.body || {};
+
+      const universalCinemaEnabled =
+        universalCinemaEnabledSnake !== undefined
+          ? universalCinemaEnabledSnake
+          : universalCinemaEnabledCamel;
 
       const outlet = await fastify.withStaffTenantTransaction(principal, async (tx) => {
         return updateOutletOperation(tx, {
@@ -167,12 +179,119 @@ export const adminRoutes: FastifyPluginAsync = async (fastify) => {
           businessDayCutoffTime: cutoff,
           primaryKitchenStationId: primaryStationId,
           kdsHandoverMode: handoverMode,
+          universalCinemaEnabled,
           isActive,
           actorPrincipal: principal,
         });
       });
 
       return reply.status(200).send({ outlet });
+    },
+  );
+
+  fastify.get(
+    '/admin/outlets/:id/screens',
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      const principal = request.staffPrincipal;
+      if (!principal) {
+        throw new DomainError('unauthorized', 'Staff authentication required', 401);
+      }
+
+      const screens = await fastify.withStaffTenantTransaction(
+        principal,
+        async (tx) => {
+          return listCinemaScreensOperation(tx, {
+            tenantId: principal.tenantId,
+            outletId: request.params.id,
+          });
+        },
+        { targetOutletId: request.params.id },
+      );
+
+      return reply.status(200).send({ screens });
+    },
+  );
+
+  fastify.post(
+    '/admin/outlets/:id/screens',
+    async (
+      request: FastifyRequest<{
+        Params: { id: string };
+        Body: {
+          screen_code?: string;
+          screenCode?: string;
+          screen_label?: string;
+          screenLabel?: string;
+          is_active?: boolean;
+          isActive?: boolean;
+        };
+      }>,
+      reply: FastifyReply,
+    ) => {
+      const principal = request.staffPrincipal;
+      if (!principal) {
+        throw new DomainError('unauthorized', 'Staff authentication required', 401);
+      }
+
+      const body = request.body || {};
+      const screen = await fastify.withStaffTenantTransaction(
+        principal,
+        async (tx) => {
+          return createCinemaScreenOperation(tx, {
+            tenantId: principal.tenantId,
+            outletId: request.params.id,
+            screenCode: body.screen_code ?? body.screenCode ?? '',
+            screenLabel: body.screen_label ?? body.screenLabel ?? '',
+            isActive: body.is_active ?? body.isActive,
+            actorPrincipal: principal,
+          });
+        },
+        { targetOutletId: request.params.id },
+      );
+
+      return reply.status(201).send({ screen });
+    },
+  );
+
+  fastify.patch(
+    '/admin/outlets/:id/screens/:screenId',
+    async (
+      request: FastifyRequest<{
+        Params: { id: string; screenId: string };
+        Body: {
+          screen_code?: string;
+          screenCode?: string;
+          screen_label?: string;
+          screenLabel?: string;
+          is_active?: boolean;
+          isActive?: boolean;
+        };
+      }>,
+      reply: FastifyReply,
+    ) => {
+      const principal = request.staffPrincipal;
+      if (!principal) {
+        throw new DomainError('unauthorized', 'Staff authentication required', 401);
+      }
+
+      const body = request.body || {};
+      const screen = await fastify.withStaffTenantTransaction(
+        principal,
+        async (tx) => {
+          return updateCinemaScreenOperation(tx, {
+            tenantId: principal.tenantId,
+            outletId: request.params.id,
+            screenId: request.params.screenId,
+            screenCode: body.screen_code ?? body.screenCode,
+            screenLabel: body.screen_label ?? body.screenLabel,
+            isActive: body.is_active ?? body.isActive,
+            actorPrincipal: principal,
+          });
+        },
+        { targetOutletId: request.params.id },
+      );
+
+      return reply.status(200).send({ screen });
     },
   );
 

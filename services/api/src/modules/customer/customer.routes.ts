@@ -2,6 +2,10 @@ import type { FastifyPluginAsync, FastifyRequest, FastifyReply } from 'fastify';
 import { sql } from 'drizzle-orm';
 import crypto from 'node:crypto';
 import { resolveQrContext } from '../../domain/qr-resolver.ts';
+import {
+  listPublicUniversalCinemas,
+  createUniversalCinemaSession,
+} from '../../domain/universal-cinema-service.ts';
 import { getPublishedMenuForOutlet } from '../../domain/menu-service.ts';
 import { submitCustomerOrder } from '../../domain/order-service.ts';
 import {
@@ -71,6 +75,14 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
    */
   fastify.get(
     '/qr/:token',
+    {
+      config: {
+        rateLimit: (fastify as any).rateLimitSecurityConfig?.qrResolve ?? {
+          max: 60,
+          timeWindow: 60_000,
+        },
+      },
+    },
     async (request: FastifyRequest<{ Params: { token: string } }>, reply: FastifyReply) => {
       const { token } = request.params;
       const resolved = await resolveQrContext(fastify.db, token);
@@ -122,6 +134,15 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
         });
       }
 
+      const contextGeneration = resolved.serviceContext.contextGeneration;
+      if (!Number.isInteger(contextGeneration) || contextGeneration <= 0) {
+        throw new DomainError(
+          'invalid_context_generation',
+          'Resolved service context has an invalid generation',
+          500,
+        );
+      }
+
       // Session Reuse / Repeated scan handling (DECISION Q-SP11A)
       const candidateToken = extractGuestSessionToken(request);
       const guestSession = await reuseOrCreateGuestSessionTransaction(
@@ -130,7 +151,7 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
           tenantId: resolved.business.id,
           outletId: resolved.outlet.id,
           contextId: resolved.serviceContext.id,
-          contextGeneration: (resolved.serviceContext as any).contextGeneration || 1,
+          contextGeneration,
         },
         candidateToken,
       );
@@ -169,6 +190,209 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
   );
 
   /**
+   * GET /customer/v1/universal/cinemas
+   * Public discovery endpoint returning active cinema outlets opted into universal QR ordering
+   * along with their active screens.
+   */
+  fastify.get(
+    '/universal/cinemas',
+    {
+      config: {
+        rateLimit: (fastify as any).rateLimitSecurityConfig?.qrResolve ?? {
+          max: 30,
+          timeWindow: 60_000,
+        },
+      },
+    },
+    async (_request: FastifyRequest, reply: FastifyReply) => {
+      const cinemas = await listPublicUniversalCinemas(fastify.db);
+      return reply.status(200).send({
+        cinemas: cinemas.map((c) => ({
+          tenant_id: c.tenantId,
+          tenant_name: c.tenantName,
+          outlet_id: c.outletId,
+          outlet_name: c.outletName,
+          currency: c.currency,
+          screens: c.screens.map((s) => ({
+            id: s.id,
+            screen_code: s.screenCode,
+            screen_label: s.screenLabel,
+          })),
+        })),
+      });
+    },
+  );
+
+  /**
+   * POST /customer/v1/universal/session
+   * Validates selected cinema outlet, screen, and seat number, and issues an HttpOnly
+   * destination-bound guest session cookie.
+   */
+  fastify.post(
+    '/universal/session',
+    {
+      config: {
+        rateLimit: (fastify as any).rateLimitSecurityConfig?.qrResolve ?? {
+          max: 30,
+          timeWindow: 60_000,
+        },
+      },
+    },
+    async (
+      request: FastifyRequest<{
+        Body: {
+          tenant_id?: string;
+          outlet_id?: string;
+          screen_id?: string;
+          seat_number?: string;
+        };
+      }>,
+      reply: FastifyReply,
+    ) => {
+      const isSp11Enabled = process.env.SP11_GUEST_SESSION_ENABLED === 'true';
+      if (!isSp11Enabled) {
+        throw new DomainError(
+          'guest_session_policy_unresolved',
+          'Universal cinema guest session issuance is blocked pending SP-11 guest session policy approval.',
+          501,
+          { policy_dependency: 'SP-11' },
+        );
+      }
+
+      const { tenant_id, outlet_id, screen_id, seat_number } = request.body || {};
+      const candidateToken = extractGuestSessionToken(request);
+
+      const sessionResult = await createUniversalCinemaSession(fastify.db, {
+        tenantId: tenant_id || '',
+        outletId: outlet_id || '',
+        screenId: screen_id || '',
+        seatNumber: seat_number || '',
+        candidateToken,
+      });
+
+      reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      reply.header('Pragma', 'no-cache');
+      reply.header('Referrer-Policy', 'no-referrer');
+      reply.header(
+        'Set-Cookie',
+        `asso_guest_session=${sessionResult.token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=7200${
+          process.env.NODE_ENV === 'production' ? '; Secure' : ''
+        }`,
+      );
+
+      return reply.status(200).send({
+        business: {
+          id: sessionResult.businessId,
+          name: sessionResult.tenantName,
+        },
+        outlet: {
+          id: sessionResult.outletId,
+          name: sessionResult.outletName,
+          currency: sessionResult.currency,
+        },
+        service_context: {
+          id: sessionResult.serviceContextId,
+          type: sessionResult.contextType,
+          uses_table_session: sessionResult.usesTableSession,
+          context_generation: sessionResult.contextGeneration,
+        },
+        destination: {
+          screen_id: sessionResult.screenId,
+          screen_code: sessionResult.screenCode,
+          screen_label: sessionResult.screenLabel,
+          seat_number: sessionResult.seatNumber,
+          fulfillment_mode: sessionResult.fulfillmentMode,
+        },
+        session_reused: sessionResult.reused,
+      });
+    },
+  );
+
+  /**
+   * GET /customer/v1/universal/session
+   * Recovers the server-authoritative guest session and cinema destination from the HttpOnly cookie.
+   */
+  fastify.get('/universal/session', async (request: FastifyRequest, reply: FastifyReply) => {
+    const guestToken = extractGuestSessionToken(request);
+    if (!guestToken) {
+      throw new DomainError(
+        'guest_session_unauthorized',
+        'Missing guest session token. Please scan the QR code and select your cinema, screen, and seat.',
+        401,
+      );
+    }
+
+    const isSp11Enabled = process.env.SP11_GUEST_SESSION_ENABLED === 'true';
+    if (!isSp11Enabled) {
+      throw new DomainError(
+        'guest_session_policy_unresolved',
+        'Universal cinema guest session verification is blocked pending SP-11 guest session policy approval.',
+        501,
+        { policy_dependency: 'SP-11' },
+      );
+    }
+
+    try {
+      const recovered = await withGuestSessionTransaction(fastify.db, guestToken, async (tx, session) => {
+        const metaRes: any = await tx.execute(sql`
+          SELECT
+            t."name" AS "tenant_name",
+            o."name" AS "outlet_name",
+            o."currency" AS "currency",
+            o."tax_enabled" AS "tax_enabled",
+            sc."uses_table_session" AS "uses_table_session"
+          FROM "outlets" o
+          JOIN "tenants" t ON t."id" = o."tenant_id"
+          JOIN "service_contexts" sc ON sc."tenant_id" = o."tenant_id" AND sc."outlet_id" = o."id" AND sc."id" = ${session.contextId}::uuid
+          WHERE o."tenant_id" = ${session.tenantId}::uuid
+            AND o."id" = ${session.outletId}::uuid
+          LIMIT 1
+        `);
+        const meta = (metaRes.rows || metaRes)[0] || {};
+        return { session, meta };
+      });
+
+      const { session, meta } = recovered;
+      reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      reply.header('Pragma', 'no-cache');
+      reply.header('Referrer-Policy', 'no-referrer');
+
+      return reply.status(200).send({
+        business: {
+          id: session.tenantId,
+          name: meta.tenant_name || 'ASSO Cinema',
+        },
+        outlet: {
+          id: session.outletId,
+          name: meta.outlet_name || 'Outlet',
+          currency: meta.currency || 'INR',
+          tax_enabled: Boolean(meta.tax_enabled),
+        },
+        service_context: {
+          id: session.contextId,
+          label: session.contextLabel,
+          type: session.contextType,
+          uses_table_session: Boolean(meta.uses_table_session),
+          context_generation: session.contextGeneration,
+        },
+        destination: session.screenId
+          ? {
+              screen_id: session.screenId,
+              screen_label: session.screenLabel ?? null,
+              seat_number: session.seatNumber ?? null,
+              fulfillment_mode: session.fulfillmentMode ?? 'SeatDelivery',
+            }
+          : null,
+      });
+    } catch (err: any) {
+      if (err instanceof GuestSessionAuthenticationError) {
+        throw new DomainError(err.code, err.message, err.statusCode, err.details);
+      }
+      throw err;
+    }
+  });
+
+  /**
    * GET /customer/v1/menu
    * Protected route requiring authenticated guest session.
    */
@@ -193,14 +417,40 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
     try {
-      const menu = await withGuestSessionTransaction(fastify.db, guestToken, async (tx, session) => {
-        return await getPublishedMenuForOutlet(tx, session.tenantId, session.outletId);
+      const { menu, sessionContext } = await withGuestSessionTransaction(fastify.db, guestToken, async (tx, session) => {
+        const published = await getPublishedMenuForOutlet(tx, session.tenantId, session.outletId);
+        const metaRes: any = await tx.execute(sql`
+          SELECT t."name" AS "tenant_name", o."name" AS "outlet_name"
+          FROM "outlets" o
+          JOIN "tenants" t ON t."id" = o."tenant_id"
+          WHERE o."tenant_id" = ${session.tenantId}::uuid
+            AND o."id" = ${session.outletId}::uuid
+          LIMIT 1
+        `);
+        const meta = (metaRes.rows || metaRes)[0] || {};
+        return {
+          menu: published,
+          sessionContext: {
+            tenant_id: session.tenantId,
+            tenant_name: meta.tenant_name || null,
+            outlet_id: session.outletId,
+            outlet_name: meta.outlet_name || null,
+            service_context_id: session.contextId,
+            context_label: session.contextLabel,
+            context_type: session.contextType,
+            screen_id: session.screenId ?? null,
+            screen_label: session.screenLabel ?? null,
+            seat_number: session.seatNumber ?? null,
+            fulfillment_mode: session.fulfillmentMode ?? null,
+          },
+        };
       });
 
       return reply.status(200).send({
         outlet_id: menu.outletId,
         currency: menu.currency,
         tax_enabled: menu.taxEnabled,
+        session_context: sessionContext,
         categories: menu.categories.map((cat) => ({
           id: cat.id,
           name: cat.name,
@@ -244,7 +494,17 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
    * POST /customer/v1/orders
    * Protected route requiring authenticated guest session and Idempotency-Key.
    */
-  fastify.post('/orders', async (request: FastifyRequest, reply: FastifyReply) => {
+  fastify.post(
+    '/orders',
+    {
+      config: {
+        rateLimit: (fastify as any).rateLimitSecurityConfig?.customerOrder ?? {
+          max: 20,
+          timeWindow: 60_000,
+        },
+      },
+    },
+    async (request: FastifyRequest, reply: FastifyReply) => {
     const idempotencyKey = (request.headers['idempotency-key'] ||
       request.headers['x-idempotency-key']) as string | undefined;
     if (!idempotencyKey || typeof idempotencyKey !== 'string' || idempotencyKey.trim() === '') {
@@ -283,6 +543,10 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
           outletId: session.outletId,
           contextId: session.contextId,
           guestSessionId: session.id,
+          screenId: session.screenId ?? null,
+          screenLabel: session.screenLabel ?? null,
+          seatNumber: session.seatNumber ?? null,
+          fulfillmentMode: session.fulfillmentMode ?? null,
           customerNotes: customer_notes ?? null,
           items: (items || []).map((i: any) => ({
             itemId: i.item_id,
@@ -337,6 +601,10 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
           })),
         })),
         customer_notes: result.customerNotes,
+        screen_id: result.screenId ?? null,
+        screen_label: result.screenLabel ?? null,
+        seat_number: result.seatNumber ?? null,
+        fulfillment_mode: result.fulfillmentMode ?? null,
         tracking_token: result.trackingToken,
         created_at: result.createdAt,
       });
@@ -354,6 +622,14 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
    */
   fastify.post(
     '/orders/pay-first',
+    {
+      config: {
+        rateLimit: (fastify as any).rateLimitSecurityConfig?.payFirstOrder ?? {
+          max: 10,
+          timeWindow: 60_000,
+        },
+      },
+    },
     async (
       request: FastifyRequest<{
         Body: {
@@ -383,36 +659,66 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       const { tenant_id, outlet_id, context_id, guest_session_id, customer_notes, items } = request.body || {};
-      if (!tenant_id || !outlet_id || !context_id) {
-        throw new DomainError('missing_required_fields', 'tenant_id, outlet_id, and context_id are required', 400);
-      }
+      const guestToken = extractGuestSessionToken(request);
 
-      const result = await fastify.withTenantTransaction(tenant_id, async (tx: any) => {
-        return await submitPayFirstOrderOperation(tx, {
-          tenantId: tenant_id,
-          outletId: outlet_id,
-          contextId: context_id,
-          guestSessionId: guest_session_id ?? null,
-          customerNotes: customer_notes ?? null,
-          items: (items || []).map((i) => ({
-            itemId: i.item_id,
-            quantity: i.quantity,
-            notes: i.notes ?? null,
-            modifiers: Array.isArray(i.modifiers)
-              ? i.modifiers.map((g: any) => ({
-                  modifierGroupId: g?.modifier_group_id ?? g?.modifierGroupId,
-                  options: Array.isArray(g?.options)
-                    ? g.options.map((o: any) => ({
-                        optionId: o?.option_id ?? o?.optionId,
-                        quantity: o?.quantity,
-                      }))
-                    : [],
-                }))
-              : [],
-          })),
-          idempotencyKey,
+      const mappedItems = (items || []).map((i) => ({
+        itemId: i.item_id,
+        quantity: i.quantity,
+        notes: i.notes ?? null,
+        modifiers: Array.isArray(i.modifiers)
+          ? i.modifiers.map((g: any) => ({
+              modifierGroupId: g?.modifier_group_id ?? g?.modifierGroupId,
+              options: Array.isArray(g?.options)
+                ? g.options.map((o: any) => ({
+                    optionId: o?.option_id ?? o?.optionId,
+                    quantity: o?.quantity,
+                  }))
+                : [],
+            }))
+          : [],
+      }));
+
+      let result;
+      if (guestToken && process.env.SP11_GUEST_SESSION_ENABLED === 'true') {
+        try {
+          result = await withGuestSessionTransaction(fastify.db, guestToken, async (tx, session) => {
+            return await submitPayFirstOrderOperation(tx, {
+              tenantId: session.tenantId,
+              outletId: session.outletId,
+              contextId: session.contextId,
+              guestSessionId: session.id,
+              screenId: session.screenId ?? null,
+              screenLabel: session.screenLabel ?? null,
+              seatNumber: session.seatNumber ?? null,
+              fulfillmentMode: session.fulfillmentMode ?? null,
+              customerNotes: customer_notes ?? null,
+              items: mappedItems,
+              idempotencyKey,
+            });
+          });
+        } catch (err: any) {
+          if (err instanceof GuestSessionAuthenticationError) {
+            throw new DomainError(err.code, err.message, err.statusCode, err.details);
+          }
+          throw err;
+        }
+      } else {
+        if (!tenant_id || !outlet_id || !context_id) {
+          throw new DomainError('missing_required_fields', 'tenant_id, outlet_id, and context_id are required', 400);
+        }
+
+        result = await fastify.withTenantTransaction(tenant_id, async (tx: any) => {
+          return await submitPayFirstOrderOperation(tx, {
+            tenantId: tenant_id,
+            outletId: outlet_id,
+            contextId: context_id,
+            guestSessionId: guest_session_id ?? null,
+            customerNotes: customer_notes ?? null,
+            items: mappedItems,
+            idempotencyKey,
+          });
         });
-      });
+      }
 
       return reply.status(201).send({
         id: result.orderId,
@@ -427,6 +733,10 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
         expires_at: result.expiresAt,
         hold_until: result.holdUntil,
         needs_manager_resolution: result.needsManagerResolution,
+        screen_id: result.screenId ?? null,
+        screen_label: result.screenLabel ?? null,
+        seat_number: result.seatNumber ?? null,
+        fulfillment_mode: result.fulfillmentMode ?? null,
         tracking_token: result.trackingToken,
         created_at: result.createdAt,
       });
@@ -715,88 +1025,140 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
         trackingToken = authHeader.slice(7).trim();
       }
 
-      // Query order directly by UUID
-      const orderRes: any = await fastify.db.execute(sql`
-        SELECT 
-          o."id",
-          o."tenant_id",
-          o."outlet_id",
-          o."context_id",
-          o."session_id",
-          o."bill_id",
-          o."guest_session_id",
-          o."status",
-          o."daily_order_number",
-          o."subtotal_paise",
-          o."tax_paise",
-          o."total_paise",
-          o."customer_notes",
-          o."tracking_token",
-          o."expires_at",
-          o."hold_until",
-          o."needs_manager_resolution",
-          o."created_at"
-        FROM "orders" o
-        WHERE o."id" = ${normalizedOrderId}::uuid
-        LIMIT 1
-      `);
+      const guestToken = extractGuestSessionToken(request);
+      const queryTenantId = (request.query as any)?.tenant_id as string | undefined;
 
-      const orderRows = orderRes.rows || orderRes;
-      if (!orderRows || orderRows.length === 0) {
-        throw new DomainError('order_not_found', 'Order not found', 404);
-      }
+      const runOrderLookup = async (executor: any) => {
+        const cinemaColRes: any = await executor.execute(sql`
+          SELECT COUNT(*)::int AS cnt
+          FROM pg_attribute
+          WHERE attrelid = 'orders'::regclass
+            AND attname IN ('screen_id', 'screen_label', 'seat_number', 'fulfillment_mode')
+            AND NOT attisdropped
+        `);
+        const hasCinemaCols = Number((cinemaColRes.rows || cinemaColRes)[0]?.cnt ?? 0) === 4;
 
-      const order = orderRows[0];
+        const delColRes: any = await executor.execute(sql`
+          SELECT COUNT(*)::int AS cnt
+          FROM pg_attribute
+          WHERE attrelid = 'orders'::regclass
+            AND attname = 'delivered_at'
+            AND NOT attisdropped
+        `);
+        const hasDeliveredAtCol = Number((delColRes.rows || delColRes)[0]?.cnt ?? 0) === 1;
 
-      // Optional tracking token header validation (if explicitly provided)
-      if (
-        trackingToken &&
-        trackingToken !== order.tracking_token &&
-        trackingToken !== order.id &&
-        trackingToken !== orderId
-      ) {
-        throw new DomainError('invalid_tracking_token', 'Invalid tracking token for this order', 401);
-      }
+        // Query order directly by UUID
+        const orderRes: any = await executor.execute(sql`
+          SELECT 
+            o."id",
+            o."tenant_id",
+            o."outlet_id",
+            o."context_id",
+            o."session_id",
+            o."bill_id",
+            o."guest_session_id",
+            ${hasCinemaCols ? sql`o."screen_id", o."screen_label", o."seat_number", o."fulfillment_mode",` : sql``}
+            ${hasDeliveredAtCol ? sql`o."delivered_at",` : sql``}
+            o."status",
+            o."daily_order_number",
+            o."subtotal_paise",
+            o."tax_paise",
+            o."total_paise",
+            o."customer_notes",
+            o."tracking_token",
+            o."expires_at",
+            o."hold_until",
+            o."needs_manager_resolution",
+            o."created_at"
+          FROM "orders" o
+          WHERE o."id" = ${normalizedOrderId}::uuid
+          LIMIT 1
+        `);
 
-      // Query snapshot order lines (include modifier snapshot columns when Migration 0030 exists)
-      const modColRes: any = await fastify.db.execute(sql`
-        SELECT COUNT(*)::int AS cnt
-        FROM information_schema.columns
-        WHERE table_schema = current_schema()
-          AND table_name = 'order_lines'
-          AND column_name IN ('modifier_subtotal_paise', 'modifier_selection_snapshot')
-      `);
-      const hasModCols = Number(((modColRes.rows || modColRes)[0]?.cnt) ?? 0) === 2;
-      const linesRes: any = hasModCols
-        ? await fastify.db.execute(sql`
-            SELECT 
-              ol."menu_item_id" as "item_id",
-              ol."snapshot_item_name" as "name",
-              ol."snapshot_base_price_paise" as "base_price_paise",
-              ol."quantity",
-              ol."modifier_subtotal_paise",
-              ol."line_subtotal_paise",
-              ol."tax_paise",
-              ol."notes",
-              ol."modifier_selection_snapshot"
-            FROM "order_lines" ol
-            WHERE ol."order_id" = ${normalizedOrderId}::uuid
-            ORDER BY ol."created_at" ASC
-          `)
-        : await fastify.db.execute(sql`
-            SELECT 
-              ol."menu_item_id" as "item_id",
-              ol."snapshot_item_name" as "name",
-              ol."snapshot_base_price_paise" as "base_price_paise",
-              ol."quantity",
-              ol."line_subtotal_paise",
-              ol."tax_paise",
-              ol."notes"
-            FROM "order_lines" ol
-            WHERE ol."order_id" = ${normalizedOrderId}::uuid
-            ORDER BY ol."created_at" ASC
+        const orderRows = orderRes.rows || orderRes;
+        if (!orderRows || orderRows.length === 0) {
+          throw new DomainError('order_not_found', 'Order not found', 404);
+        }
+
+        const order = orderRows[0];
+
+        // Optional tracking token header validation (if explicitly provided)
+        if (
+          trackingToken &&
+          trackingToken !== order.tracking_token &&
+          trackingToken !== order.id &&
+          trackingToken !== orderId
+        ) {
+          throw new DomainError('invalid_tracking_token', 'Invalid tracking token for this order', 401);
+        }
+
+        // Query snapshot order lines (include modifier snapshot columns when Migration 0030 exists)
+        const modColRes: any = await executor.execute(sql`
+          SELECT COUNT(*)::int AS cnt
+          FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'order_lines'
+            AND column_name IN ('modifier_subtotal_paise', 'modifier_selection_snapshot')
+        `);
+        const hasModCols = Number(((modColRes.rows || modColRes)[0]?.cnt) ?? 0) === 2;
+        const linesRes: any = hasModCols
+          ? await executor.execute(sql`
+              SELECT 
+                ol."menu_item_id" as "item_id",
+                ol."snapshot_item_name" as "name",
+                ol."snapshot_base_price_paise" as "base_price_paise",
+                ol."quantity",
+                ol."modifier_subtotal_paise",
+                ol."line_subtotal_paise",
+                ol."tax_paise",
+                ol."notes",
+                ol."modifier_selection_snapshot"
+              FROM "order_lines" ol
+              WHERE ol."order_id" = ${normalizedOrderId}::uuid
+              ORDER BY ol."created_at" ASC
+            `)
+          : await executor.execute(sql`
+              SELECT 
+                ol."menu_item_id" as "item_id",
+                ol."snapshot_item_name" as "name",
+                ol."snapshot_base_price_paise" as "base_price_paise",
+                ol."quantity",
+                ol."line_subtotal_paise",
+                ol."tax_paise",
+                ol."notes"
+              FROM "order_lines" ol
+              WHERE ol."order_id" = ${normalizedOrderId}::uuid
+              ORDER BY ol."created_at" ASC
+            `);
+        const lineRows = linesRes.rows || linesRes;
+
+        let kitchenHandoverCompleted = false;
+        const ktRegRes: any = await executor.execute(sql`SELECT to_regclass('kitchen_tickets') AS reg`);
+        if (Boolean((ktRegRes.rows || ktRegRes)[0]?.reg)) {
+          const ktAggRes: any = await executor.execute(sql`
+            SELECT
+              COUNT(*)::int AS total_tickets,
+              COUNT(*) FILTER (WHERE "status" = 'HandedOver')::int AS handed_over_tickets,
+              COUNT(*) FILTER (WHERE "status" NOT IN ('HandedOver', 'Cancelled'))::int AS pending_tickets
+            FROM "kitchen_tickets"
+            WHERE "tenant_id" = ${order.tenant_id}::uuid
+              AND "order_id" = ${normalizedOrderId}::uuid
           `);
-      const lineRows = linesRes.rows || linesRes;
+          const ktAgg = (ktAggRes.rows || ktAggRes)[0];
+          kitchenHandoverCompleted =
+            Number(ktAgg?.total_tickets ?? 0) > 0 &&
+            Number(ktAgg?.handed_over_tickets ?? 0) > 0 &&
+            Number(ktAgg?.pending_tickets ?? 0) === 0;
+        }
+
+        return { order, lineRows, kitchenHandoverCompleted };
+      };
+
+      const { order, lineRows, kitchenHandoverCompleted } = guestToken
+        ? await withGuestSessionTransaction(fastify.db, guestToken, async (tx) => await runOrderLookup(tx))
+        : queryTenantId
+          ? await fastify.withTenantTransaction(queryTenantId, async (tx: any) => await runOrderLookup(tx))
+          : await runOrderLookup(fastify.db);
 
       return reply.status(200).send({
         order: {
@@ -832,6 +1194,12 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
                 : [],
           })),
           customer_notes: order.customer_notes,
+          screen_id: order.screen_id ?? null,
+          screen_label: order.screen_label ?? null,
+          seat_number: order.seat_number ?? null,
+          fulfillment_mode: order.fulfillment_mode ?? null,
+          kitchen_handover_completed: kitchenHandoverCompleted,
+          delivered_at: order.delivered_at ? new Date(order.delivered_at).toISOString() : null,
           tracking_token: order.tracking_token,
           created_at: new Date(order.created_at).toISOString(),
         },

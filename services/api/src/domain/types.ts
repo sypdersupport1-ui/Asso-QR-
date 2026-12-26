@@ -22,6 +22,7 @@ export interface ResolvedQrContext {
     id: string;
     label: string;
     type: 'DineIn' | 'Counter' | 'Takeaway';
+    contextGeneration: number;
   };
   activeSession: {
     id: string;
@@ -165,6 +166,10 @@ export interface CustomerOrderResult {
   currency: string;
   customerNotes: string | null;
   trackingToken: string;
+  screenId?: string | null;
+  screenLabel?: string | null;
+  seatNumber?: string | null;
+  fulfillmentMode?: string | null;
   items: OrderLineItemSnapshot[];
   createdAt: string;
 }
@@ -179,6 +184,13 @@ export interface StaffOrderView {
     label: string;
     type: string;
   };
+  screenId?: string | null;
+  screenLabel?: string | null;
+  seatNumber?: string | null;
+  fulfillmentMode?: string | null;
+  kitchenHandoverCompleted?: boolean;
+  deliveredAt?: string | null;
+  deliveredByStaffId?: string | null;
   billId: string | null;
   sessionId: string | null;
   subtotalPaise: number;
@@ -197,7 +209,7 @@ export interface StaffAcceptanceResult {
     id: string;
     contextId: string;
     status: 'Open' | 'Closed';
-  };
+  } | null;
   bill: {
     id: string;
     subtotalPaise: number;
@@ -1004,6 +1016,9 @@ export interface KitchenTicketView {
   terminalAt: string | null;
   lastActorStaffId: string | null;
   isRush: boolean;
+  screenLabel?: string | null;
+  seatNumber?: string | null;
+  fulfillmentMode?: string | null;
   items: KitchenTicketItemView[];
   createdAt: string;
   updatedAt: string;

@@ -15,7 +15,7 @@
 
 import { sql } from 'drizzle-orm';
 import { DomainError } from '../plugins/error-handler.ts';
-import { assertAuthorized, assignStaffRole } from './rbac-service.ts';
+import { assertAuthorized, assignStaffRole, hasBusinessOwnerAuthority } from './rbac-service.ts';
 import type { StaffPrincipal } from '../../../../packages/db/src/infra/transaction-context.ts';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -44,10 +44,7 @@ async function assertAdminPermission(
   },
 ): Promise<void> {
   // BusinessOwner has root administrative authority over their tenant (DEC-002, Blueprint §4)
-  if (
-    params.principal.role === 'BusinessOwner' ||
-    (params.principal as any).roles?.includes('BusinessOwner')
-  ) {
+  if (hasBusinessOwnerAuthority(params.principal, params.tenantId, params.outletId)) {
     return;
   }
 
@@ -83,6 +80,7 @@ export interface OutletView {
   primaryKitchenStationId: string | null;
   primaryKitchenStationName?: string | null;
   kdsHandoverMode: string;
+  universalCinemaEnabled?: boolean;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
@@ -190,6 +188,12 @@ export async function listOutletsOperation(
 ): Promise<OutletView[]> {
   validateUuid(params.tenantId, 'tenantId');
 
+  const colRes: any = await tx.execute(sql`
+    SELECT 1 FROM pg_attribute
+    WHERE attrelid = 'outlets'::regclass AND attname = 'universal_cinema_enabled' AND NOT attisdropped
+  `);
+  const hasCinemaCol = (colRes.rows || colRes).length > 0;
+
   const res: any = await tx.execute(sql`
     SELECT 
       o."id",
@@ -202,6 +206,7 @@ export async function listOutletsOperation(
       o."primary_kitchen_station_id",
       ks."station_name" AS "primary_kitchen_station_name",
       o."kds_handover_mode",
+      ${hasCinemaCol ? sql`o."universal_cinema_enabled",` : sql`false AS "universal_cinema_enabled",`}
       o."is_active",
       o."created_at",
       o."updated_at"
@@ -223,6 +228,7 @@ export async function listOutletsOperation(
     primaryKitchenStationId: r.primary_kitchen_station_id,
     primaryKitchenStationName: r.primary_kitchen_station_name || null,
     kdsHandoverMode: r.kds_handover_mode,
+    universalCinemaEnabled: Boolean(r.universal_cinema_enabled),
     isActive: Boolean(r.is_active),
     createdAt: new Date(r.created_at).toISOString(),
     updatedAt: new Date(r.updated_at).toISOString(),
@@ -236,6 +242,12 @@ export async function getOutletOperation(
   validateUuid(params.tenantId, 'tenantId');
   validateUuid(params.outletId, 'outletId');
 
+  const colRes: any = await tx.execute(sql`
+    SELECT 1 FROM pg_attribute
+    WHERE attrelid = 'outlets'::regclass AND attname = 'universal_cinema_enabled' AND NOT attisdropped
+  `);
+  const hasCinemaCol = (colRes.rows || colRes).length > 0;
+
   const res: any = await tx.execute(sql`
     SELECT 
       o."id",
@@ -248,6 +260,7 @@ export async function getOutletOperation(
       o."primary_kitchen_station_id",
       ks."station_name" AS "primary_kitchen_station_name",
       o."kds_handover_mode",
+      ${hasCinemaCol ? sql`o."universal_cinema_enabled",` : sql`false AS "universal_cinema_enabled",`}
       o."is_active",
       o."created_at",
       o."updated_at"
@@ -275,6 +288,7 @@ export async function getOutletOperation(
     primaryKitchenStationId: r.primary_kitchen_station_id,
     primaryKitchenStationName: r.primary_kitchen_station_name || null,
     kdsHandoverMode: r.kds_handover_mode,
+    universalCinemaEnabled: Boolean(r.universal_cinema_enabled),
     isActive: Boolean(r.is_active),
     createdAt: new Date(r.created_at).toISOString(),
     updatedAt: new Date(r.updated_at).toISOString(),
@@ -291,6 +305,7 @@ export async function updateOutletOperation(
     businessDayCutoffTime?: string | undefined;
     primaryKitchenStationId?: string | null | undefined;
     kdsHandoverMode?: 'EXPEDITER_CONTROLLED' | 'STATION_DIRECT' | undefined;
+    universalCinemaEnabled?: boolean | undefined;
     isActive?: boolean | undefined;
     actorPrincipal: StaffPrincipal;
   },
@@ -362,19 +377,46 @@ export async function updateOutletOperation(
 
   const newIsActive = params.isActive !== undefined ? Boolean(params.isActive) : existing.is_active;
 
-  await tx.execute(sql`
-    UPDATE "outlets"
-    SET 
-      "name" = ${newName},
-      "timezone" = ${newTimezone},
-      "business_day_cutoff_time" = ${newCutoff},
-      "primary_kitchen_station_id" = ${newPrimaryStationId ? sql`${newPrimaryStationId}::uuid` : sql`NULL`},
-      "kds_handover_mode" = ${newHandoverMode},
-      "is_active" = ${newIsActive},
-      "updated_at" = NOW()
-    WHERE "id" = ${params.outletId}::uuid
-      AND "tenant_id" = ${params.tenantId}::uuid
+  const colRes: any = await tx.execute(sql`
+    SELECT 1 FROM pg_attribute
+    WHERE attrelid = 'outlets'::regclass AND attname = 'universal_cinema_enabled' AND NOT attisdropped
   `);
+  const hasCinemaCol = (colRes.rows || colRes).length > 0;
+  const newUniversalCinemaEnabled =
+    params.universalCinemaEnabled !== undefined
+      ? Boolean(params.universalCinemaEnabled)
+      : Boolean(existing.universal_cinema_enabled);
+
+  if (hasCinemaCol) {
+    await tx.execute(sql`
+      UPDATE "outlets"
+      SET 
+        "name" = ${newName},
+        "timezone" = ${newTimezone},
+        "business_day_cutoff_time" = ${newCutoff},
+        "primary_kitchen_station_id" = ${newPrimaryStationId ? sql`${newPrimaryStationId}::uuid` : sql`NULL`},
+        "kds_handover_mode" = ${newHandoverMode},
+        "universal_cinema_enabled" = ${newUniversalCinemaEnabled},
+        "is_active" = ${newIsActive},
+        "updated_at" = NOW()
+      WHERE "id" = ${params.outletId}::uuid
+        AND "tenant_id" = ${params.tenantId}::uuid
+    `);
+  } else {
+    await tx.execute(sql`
+      UPDATE "outlets"
+      SET 
+        "name" = ${newName},
+        "timezone" = ${newTimezone},
+        "business_day_cutoff_time" = ${newCutoff},
+        "primary_kitchen_station_id" = ${newPrimaryStationId ? sql`${newPrimaryStationId}::uuid` : sql`NULL`},
+        "kds_handover_mode" = ${newHandoverMode},
+        "is_active" = ${newIsActive},
+        "updated_at" = NOW()
+      WHERE "id" = ${params.outletId}::uuid
+        AND "tenant_id" = ${params.tenantId}::uuid
+    `);
+  }
 
   // Record audit log
   await tx.execute(sql`
@@ -409,6 +451,225 @@ export async function updateOutletOperation(
   `);
 
   return getOutletOperation(tx, { tenantId: params.tenantId, outletId: params.outletId });
+}
+
+export interface CinemaScreenAdminView {
+  id: string;
+  tenantId: string;
+  outletId: string;
+  screenCode: string;
+  screenLabel: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function listCinemaScreensOperation(
+  tx: any,
+  params: { tenantId: string; outletId: string },
+): Promise<CinemaScreenAdminView[]> {
+  validateUuid(params.tenantId, 'tenantId');
+  validateUuid(params.outletId, 'outletId');
+
+  const res: any = await tx.execute(sql`
+    SELECT "id", "tenant_id", "outlet_id", "screen_code", "screen_label", "is_active", "created_at", "updated_at"
+    FROM "cinema_screens"
+    WHERE "tenant_id" = ${params.tenantId}::uuid
+      AND "outlet_id" = ${params.outletId}::uuid
+    ORDER BY "screen_label" ASC, "screen_code" ASC
+  `);
+  const rows = res.rows || res;
+  return rows.map((r: any) => ({
+    id: r.id,
+    tenantId: r.tenant_id,
+    outletId: r.outlet_id,
+    screenCode: r.screen_code,
+    screenLabel: r.screen_label,
+    isActive: Boolean(r.is_active),
+    createdAt: new Date(r.created_at).toISOString(),
+    updatedAt: new Date(r.updated_at).toISOString(),
+  }));
+}
+
+export async function createCinemaScreenOperation(
+  tx: any,
+  params: {
+    tenantId: string;
+    outletId: string;
+    screenCode: string;
+    screenLabel: string;
+    isActive?: boolean | undefined;
+    actorPrincipal: StaffPrincipal;
+  },
+): Promise<CinemaScreenAdminView> {
+  validateUuid(params.tenantId, 'tenantId');
+  validateUuid(params.outletId, 'outletId');
+
+  await assertAdminPermission(tx, {
+    principal: params.actorPrincipal,
+    permission: 'roles.manage',
+    tenantId: params.tenantId,
+    outletId: params.outletId,
+  });
+
+  const screenCode = (params.screenCode || '').trim();
+  const screenLabel = (params.screenLabel || '').trim();
+  if (!screenCode || screenCode.length > 32) {
+    throw new DomainError('invalid_screen_code', 'Screen code is required (max 32 characters).', 400);
+  }
+  if (!screenLabel || screenLabel.length > 64) {
+    throw new DomainError('invalid_screen_label', 'Screen label is required (max 64 characters).', 400);
+  }
+
+  const dupCheck: any = await tx.execute(sql`
+    SELECT "id" FROM "cinema_screens"
+    WHERE "tenant_id" = ${params.tenantId}::uuid
+      AND "outlet_id" = ${params.outletId}::uuid
+      AND lower(trim("screen_code")) = lower(trim(${screenCode}))
+    LIMIT 1
+  `);
+  if ((dupCheck.rows || dupCheck).length > 0) {
+    throw new DomainError('screen_code_conflict', 'A screen with this code already exists in this outlet.', 409);
+  }
+
+  const isActive = params.isActive !== undefined ? Boolean(params.isActive) : true;
+  const insertRes: any = await tx.execute(sql`
+    INSERT INTO "cinema_screens" (
+      "tenant_id", "outlet_id", "screen_code", "screen_label", "is_active"
+    ) VALUES (
+      ${params.tenantId}::uuid,
+      ${params.outletId}::uuid,
+      ${screenCode},
+      ${screenLabel},
+      ${isActive}
+    )
+    RETURNING "id", "tenant_id", "outlet_id", "screen_code", "screen_label", "is_active", "created_at", "updated_at"
+  `);
+  const r = (insertRes.rows || insertRes)[0];
+
+  await tx.execute(sql`
+    INSERT INTO "role_audit_logs" (
+      "tenant_id", "outlet_id", "action", "actor_id", "target_id", "details"
+    ) VALUES (
+      ${params.tenantId}::uuid,
+      ${params.outletId}::uuid,
+      'cinema_screen_created',
+      ${getActorUserId(params.actorPrincipal)}::uuid,
+      ${r.id}::uuid,
+      ${JSON.stringify({ screenCode, screenLabel, isActive })}
+    )
+  `);
+
+  return {
+    id: r.id,
+    tenantId: r.tenant_id,
+    outletId: r.outlet_id,
+    screenCode: r.screen_code,
+    screenLabel: r.screen_label,
+    isActive: Boolean(r.is_active),
+    createdAt: new Date(r.created_at).toISOString(),
+    updatedAt: new Date(r.updated_at).toISOString(),
+  };
+}
+
+export async function updateCinemaScreenOperation(
+  tx: any,
+  params: {
+    tenantId: string;
+    outletId: string;
+    screenId: string;
+    screenCode?: string | undefined;
+    screenLabel?: string | undefined;
+    isActive?: boolean | undefined;
+    actorPrincipal: StaffPrincipal;
+  },
+): Promise<CinemaScreenAdminView> {
+  validateUuid(params.tenantId, 'tenantId');
+  validateUuid(params.outletId, 'outletId');
+  validateUuid(params.screenId, 'screenId');
+
+  await assertAdminPermission(tx, {
+    principal: params.actorPrincipal,
+    permission: 'roles.manage',
+    tenantId: params.tenantId,
+    outletId: params.outletId,
+  });
+
+  const existingRes: any = await tx.execute(sql`
+    SELECT "id", "tenant_id", "outlet_id", "screen_code", "screen_label", "is_active"
+    FROM "cinema_screens"
+    WHERE "tenant_id" = ${params.tenantId}::uuid
+      AND "outlet_id" = ${params.outletId}::uuid
+      AND "id" = ${params.screenId}::uuid
+    FOR UPDATE
+  `);
+  const existing = (existingRes.rows || existingRes)[0];
+  if (!existing) {
+    throw new DomainError('screen_not_found', 'Cinema screen not found in this outlet.', 404);
+  }
+
+  const nextCode = params.screenCode !== undefined ? params.screenCode.trim() : existing.screen_code;
+  const nextLabel = params.screenLabel !== undefined ? params.screenLabel.trim() : existing.screen_label;
+  const nextActive = params.isActive !== undefined ? Boolean(params.isActive) : Boolean(existing.is_active);
+
+  if (!nextCode || nextCode.length > 32) {
+    throw new DomainError('invalid_screen_code', 'Screen code is required (max 32 characters).', 400);
+  }
+  if (!nextLabel || nextLabel.length > 64) {
+    throw new DomainError('invalid_screen_label', 'Screen label is required (max 64 characters).', 400);
+  }
+
+  const dupCheck: any = await tx.execute(sql`
+    SELECT "id" FROM "cinema_screens"
+    WHERE "tenant_id" = ${params.tenantId}::uuid
+      AND "outlet_id" = ${params.outletId}::uuid
+      AND "id" <> ${params.screenId}::uuid
+      AND lower(trim("screen_code")) = lower(trim(${nextCode}))
+    LIMIT 1
+  `);
+  if ((dupCheck.rows || dupCheck).length > 0) {
+    throw new DomainError('screen_code_conflict', 'Another screen with this code already exists in this outlet.', 409);
+  }
+
+  const updateRes: any = await tx.execute(sql`
+    UPDATE "cinema_screens"
+    SET "screen_code" = ${nextCode},
+        "screen_label" = ${nextLabel},
+        "is_active" = ${nextActive},
+        "updated_at" = NOW()
+    WHERE "tenant_id" = ${params.tenantId}::uuid
+      AND "outlet_id" = ${params.outletId}::uuid
+      AND "id" = ${params.screenId}::uuid
+    RETURNING "id", "tenant_id", "outlet_id", "screen_code", "screen_label", "is_active", "created_at", "updated_at"
+  `);
+  const r = (updateRes.rows || updateRes)[0];
+
+  await tx.execute(sql`
+    INSERT INTO "role_audit_logs" (
+      "tenant_id", "outlet_id", "action", "actor_id", "target_id", "details"
+    ) VALUES (
+      ${params.tenantId}::uuid,
+      ${params.outletId}::uuid,
+      'cinema_screen_updated',
+      ${getActorUserId(params.actorPrincipal)}::uuid,
+      ${r.id}::uuid,
+      ${JSON.stringify({
+    previous: { screenCode: existing.screen_code, screenLabel: existing.screen_label, isActive: existing.is_active },
+    current: { screenCode: nextCode, screenLabel: nextLabel, isActive: nextActive },
+  })}
+    )
+  `);
+
+  return {
+    id: r.id,
+    tenantId: r.tenant_id,
+    outletId: r.outlet_id,
+    screenCode: r.screen_code,
+    screenLabel: r.screen_label,
+    isActive: Boolean(r.is_active),
+    createdAt: new Date(r.created_at).toISOString(),
+    updatedAt: new Date(r.updated_at).toISOString(),
+  };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

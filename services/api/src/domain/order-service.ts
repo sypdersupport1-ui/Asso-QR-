@@ -16,6 +16,10 @@ export interface SubmitOrderInput {
   outletId: string;
   contextId: string;
   guestSessionId?: string | null;
+  screenId?: string | null;
+  screenLabel?: string | null;
+  seatNumber?: string | null;
+  fulfillmentMode?: string | null;
   customerNotes?: string | null;
   items: Array<{
     itemId: string;
@@ -43,8 +47,19 @@ export async function submitCustomerOrder(
   tx: any,
   input: SubmitOrderInput,
 ): Promise<CustomerOrderResult> {
-  const { tenantId, outletId, contextId, items, idempotencyKey, customerNotes, guestSessionId } =
-    input;
+  const {
+    tenantId,
+    outletId,
+    contextId,
+    items,
+    idempotencyKey,
+    customerNotes,
+    guestSessionId,
+    screenId = null,
+    screenLabel = null,
+    seatNumber = null,
+    fulfillmentMode = null,
+  } = input;
 
   if (!idempotencyKey || typeof idempotencyKey !== 'string' || idempotencyKey.trim() === '') {
     throw new DomainError('idempotency_key_required', 'An Idempotency-Key header is required', 400);
@@ -130,34 +145,81 @@ export async function submitCustomerOrder(
   const orderId = crypto.randomUUID();
   const trackingToken = `trk_${crypto.randomBytes(24).toString('base64url')}`;
 
-  // 3. Persist order with canonical pending dine-in state
-  await tx.execute(sql`
-    INSERT INTO "orders" (
-      "id",
-      "tenant_id",
-      "outlet_id",
-      "context_id",
-      "guest_session_id",
-      "status",
-      "subtotal_paise",
-      "tax_paise",
-      "total_paise",
-      "customer_notes",
-      "tracking_token"
-    ) VALUES (
-      ${orderId}::uuid,
-      ${tenantId}::uuid,
-      ${outletId}::uuid,
-      ${contextId}::uuid,
-      ${guestSessionId ? sql`${guestSessionId}::uuid` : null},
-      'AwaitingStaffAcceptance',
-      ${subtotalPaise},
-      ${taxPaise},
-      ${totalPaise},
-      ${normalizedCustomerNotes},
-      ${trackingToken}
-    )
+  // 3. Persist order with canonical pending dine-in state (or cinema SeatDelivery when 0031 columns exist)
+  const cinemaColRes: any = await tx.execute(sql`
+    SELECT COUNT(*)::int AS cnt
+    FROM pg_attribute
+    WHERE attrelid = 'orders'::regclass
+      AND attname IN ('screen_id', 'screen_label', 'seat_number', 'fulfillment_mode')
+      AND NOT attisdropped
   `);
+  const hasCinemaCols = Number((cinemaColRes.rows || cinemaColRes)[0]?.cnt ?? 0) === 4;
+
+  if (hasCinemaCols) {
+    await tx.execute(sql`
+      INSERT INTO "orders" (
+        "id",
+        "tenant_id",
+        "outlet_id",
+        "context_id",
+        "guest_session_id",
+        "screen_id",
+        "screen_label",
+        "seat_number",
+        "fulfillment_mode",
+        "status",
+        "subtotal_paise",
+        "tax_paise",
+        "total_paise",
+        "customer_notes",
+        "tracking_token"
+      ) VALUES (
+        ${orderId}::uuid,
+        ${tenantId}::uuid,
+        ${outletId}::uuid,
+        ${contextId}::uuid,
+        ${guestSessionId ? sql`${guestSessionId}::uuid` : null},
+        ${screenId ? sql`${screenId}::uuid` : null},
+        ${screenLabel},
+        ${seatNumber},
+        ${fulfillmentMode},
+        'AwaitingStaffAcceptance',
+        ${subtotalPaise},
+        ${taxPaise},
+        ${totalPaise},
+        ${normalizedCustomerNotes},
+        ${trackingToken}
+      )
+    `);
+  } else {
+    await tx.execute(sql`
+      INSERT INTO "orders" (
+        "id",
+        "tenant_id",
+        "outlet_id",
+        "context_id",
+        "guest_session_id",
+        "status",
+        "subtotal_paise",
+        "tax_paise",
+        "total_paise",
+        "customer_notes",
+        "tracking_token"
+      ) VALUES (
+        ${orderId}::uuid,
+        ${tenantId}::uuid,
+        ${outletId}::uuid,
+        ${contextId}::uuid,
+        ${guestSessionId ? sql`${guestSessionId}::uuid` : null},
+        'AwaitingStaffAcceptance',
+        ${subtotalPaise},
+        ${taxPaise},
+        ${totalPaise},
+        ${normalizedCustomerNotes},
+        ${trackingToken}
+      )
+    `);
+  }
 
   // 4. Persist order line snapshots (with frozen placement-time modifier JSONB when 0030 columns exist)
   for (const line of priced.lines) {
@@ -236,6 +298,10 @@ export async function submitCustomerOrder(
     currency: 'INR',
     customerNotes: normalizedCustomerNotes,
     trackingToken,
+    screenId: hasCinemaCols ? screenId : null,
+    screenLabel: hasCinemaCols ? screenLabel : null,
+    seatNumber: hasCinemaCols ? seatNumber : null,
+    fulfillmentMode: hasCinemaCols ? fulfillmentMode : null,
     items: lineSnapshots,
     createdAt: new Date().toISOString(),
   };

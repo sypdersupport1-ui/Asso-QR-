@@ -678,7 +678,10 @@ export const kdsRoutes: FastifyPluginAsync = async (fastify) => {
             ticketItemId: itemId,
             handoverQuantity: request.body.handoverQuantity,
             actorStaffId: principal.userId,
+            actorTenantId: principal.tenantId,
             actorRole: principal.role,
+            actorRoles: principal.roles,
+            dynamicRoleAssignments: principal.dynamicRoleAssignments,
           });
         },
         { targetOutletId: outletId },
@@ -708,7 +711,10 @@ export const kdsRoutes: FastifyPluginAsync = async (fastify) => {
             outletId,
             ticketId,
             actorStaffId: principal.userId,
+            actorTenantId: principal.tenantId,
             actorRole: principal.role,
+            actorRoles: principal.roles,
+            dynamicRoleAssignments: principal.dynamicRoleAssignments,
           });
         },
         { targetOutletId: outletId },

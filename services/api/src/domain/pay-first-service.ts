@@ -21,6 +21,10 @@ export interface SubmitPayFirstOrderInput {
   outletId: string;
   contextId: string;
   guestSessionId?: string | null;
+  screenId?: string | null;
+  screenLabel?: string | null;
+  seatNumber?: string | null;
+  fulfillmentMode?: string | null;
   customerNotes?: string | null;
   items: Array<{
     itemId: string;
@@ -43,6 +47,10 @@ export interface PayFirstOrderResult {
   expiresAt: string;
   holdUntil: string | null;
   needsManagerResolution: boolean;
+  screenId?: string | null;
+  screenLabel?: string | null;
+  seatNumber?: string | null;
+  fulfillmentMode?: string | null;
   trackingToken: string;
   createdAt: string;
 }
@@ -137,7 +145,19 @@ export async function submitPayFirstOrderOperation(
   tx: any,
   input: SubmitPayFirstOrderInput,
 ): Promise<PayFirstOrderResult> {
-  const { tenantId, outletId, contextId, items, idempotencyKey, customerNotes, guestSessionId } = input;
+  const {
+    tenantId,
+    outletId,
+    contextId,
+    items,
+    idempotencyKey,
+    customerNotes,
+    guestSessionId,
+    screenId = null,
+    screenLabel = null,
+    seatNumber = null,
+    fulfillmentMode = null,
+  } = input;
 
   if (!idempotencyKey || typeof idempotencyKey !== 'string' || idempotencyKey.trim() === '') {
     throw new DomainError('idempotency_key_required', 'An Idempotency-Key header is required', 400);
@@ -223,54 +243,121 @@ export async function submitPayFirstOrderOperation(
   const now = new Date();
   const expiresAt = new Date(now.getTime() + 15 * 60 * 1000); // 15-minute baseline
 
-  // Q-090: Initial order status is 'AwaitingPayment'; table_session_id = NULL, bill_id = NULL
-  await tx.execute(sql`
-    INSERT INTO "orders" (
-      "id",
-      "tenant_id",
-      "outlet_id",
-      "context_id",
-      "session_id",
-      "bill_id",
-      "guest_session_id",
-      "order_type",
-      "status",
-      "business_date",
-      "daily_order_number",
-      "subtotal_paise",
-      "tax_paise",
-      "total_paise",
-      "customer_notes",
-      "tracking_token",
-      "expires_at",
-      "hold_until",
-      "hold_extension_count",
-      "needs_manager_resolution",
-      "created_at"
-    ) VALUES (
-      ${orderId}::uuid,
-      ${tenantId}::uuid,
-      ${outletId}::uuid,
-      ${contextId}::uuid,
-      NULL,
-      NULL,
-      ${guestSessionId ? sql`${guestSessionId}::uuid` : null},
-      'DineIn',
-      'AwaitingPayment',
-      NULL,
-      NULL,
-      ${subtotalPaise},
-      ${taxPaise},
-      ${totalPaise},
-      ${normalizedCustomerNotes},
-      ${trackingToken},
-      ${expiresAt.toISOString()}::timestamptz,
-      NULL,
-      0,
-      FALSE,
-      ${now.toISOString()}::timestamptz
-    )
+  const cinemaColRes: any = await tx.execute(sql`
+    SELECT COUNT(*)::int AS cnt
+    FROM pg_attribute
+    WHERE attrelid = 'orders'::regclass
+      AND attname IN ('screen_id', 'screen_label', 'seat_number', 'fulfillment_mode')
+      AND NOT attisdropped
   `);
+  const hasCinemaCols = Number((cinemaColRes.rows || cinemaColRes)[0]?.cnt ?? 0) === 4;
+
+  // Q-090: Initial order status is 'AwaitingPayment'; table_session_id = NULL, bill_id = NULL
+  if (hasCinemaCols) {
+    await tx.execute(sql`
+      INSERT INTO "orders" (
+        "id",
+        "tenant_id",
+        "outlet_id",
+        "context_id",
+        "session_id",
+        "bill_id",
+        "guest_session_id",
+        "screen_id",
+        "screen_label",
+        "seat_number",
+        "fulfillment_mode",
+        "order_type",
+        "status",
+        "business_date",
+        "daily_order_number",
+        "subtotal_paise",
+        "tax_paise",
+        "total_paise",
+        "customer_notes",
+        "tracking_token",
+        "expires_at",
+        "hold_until",
+        "hold_extension_count",
+        "needs_manager_resolution",
+        "created_at"
+      ) VALUES (
+        ${orderId}::uuid,
+        ${tenantId}::uuid,
+        ${outletId}::uuid,
+        ${contextId}::uuid,
+        NULL,
+        NULL,
+        ${guestSessionId ? sql`${guestSessionId}::uuid` : null},
+        ${screenId ? sql`${screenId}::uuid` : null},
+        ${screenLabel},
+        ${seatNumber},
+        ${fulfillmentMode},
+        ${fulfillmentMode === 'SeatDelivery' ? 'Takeaway' : 'DineIn'},
+        'AwaitingPayment',
+        NULL,
+        NULL,
+        ${subtotalPaise},
+        ${taxPaise},
+        ${totalPaise},
+        ${normalizedCustomerNotes},
+        ${trackingToken},
+        ${expiresAt.toISOString()}::timestamptz,
+        NULL,
+        0,
+        FALSE,
+        ${now.toISOString()}::timestamptz
+      )
+    `);
+  } else {
+    await tx.execute(sql`
+      INSERT INTO "orders" (
+        "id",
+        "tenant_id",
+        "outlet_id",
+        "context_id",
+        "session_id",
+        "bill_id",
+        "guest_session_id",
+        "order_type",
+        "status",
+        "business_date",
+        "daily_order_number",
+        "subtotal_paise",
+        "tax_paise",
+        "total_paise",
+        "customer_notes",
+        "tracking_token",
+        "expires_at",
+        "hold_until",
+        "hold_extension_count",
+        "needs_manager_resolution",
+        "created_at"
+      ) VALUES (
+        ${orderId}::uuid,
+        ${tenantId}::uuid,
+        ${outletId}::uuid,
+        ${contextId}::uuid,
+        NULL,
+        NULL,
+        ${guestSessionId ? sql`${guestSessionId}::uuid` : null},
+        'DineIn',
+        'AwaitingPayment',
+        NULL,
+        NULL,
+        ${subtotalPaise},
+        ${taxPaise},
+        ${totalPaise},
+        ${normalizedCustomerNotes},
+        ${trackingToken},
+        ${expiresAt.toISOString()}::timestamptz,
+        NULL,
+        0,
+        FALSE,
+        ${now.toISOString()}::timestamptz
+      )
+    `);
+  }
 
   for (const line of lineSnapshots) {
     if (priced.hasModifierColumns) {
@@ -312,6 +399,10 @@ export async function submitPayFirstOrderOperation(
     expiresAt: expiresAt.toISOString(),
     holdUntil: null,
     needsManagerResolution: false,
+    screenId: hasCinemaCols ? screenId : null,
+    screenLabel: hasCinemaCols ? screenLabel : null,
+    seatNumber: hasCinemaCols ? seatNumber : null,
+    fulfillmentMode: hasCinemaCols ? fulfillmentMode : null,
     trackingToken,
     createdAt: now.toISOString(),
   };

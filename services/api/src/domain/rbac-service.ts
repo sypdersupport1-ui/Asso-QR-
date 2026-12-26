@@ -398,6 +398,7 @@ export async function authorize(tx: any, params: AuthorizeParams): Promise<Autho
       sra."role_template_id",
       rt."role_name",
       rt."is_enabled",
+      rt."is_system_template",
       rp."permission_id"
     FROM "staff_role_assignments" sra
     JOIN "role_templates" rt 
@@ -419,6 +420,26 @@ export async function authorize(tx: any, params: AuthorizeParams): Promise<Autho
       allowed: false,
       code: 'permission_denied',
       reason: `Staff member has no active role assignments in tenant ${tenantId}`,
+    };
+  }
+
+  // 7b. Dynamic BusinessOwner Authority Gate:
+  // Active, non-revoked, enabled system BusinessOwner role template in the same tenant.
+  // Tenant-wide (outlet_id IS NULL) grants authority across the tenant;
+  // outlet-scoped (outlet_id IS NOT NULL) grants authority ONLY for that exact outlet.
+  const dynamicBoMatch = assignmentRows.find((r: any) => {
+    if (r.is_enabled !== true || r.is_system_template !== true) return false;
+    if (r.role_name !== 'BusinessOwner' && r.role_name !== 'Business Owner') return false;
+    if (r.outlet_id === null) return true;
+    return Boolean(outletId && r.outlet_id === outletId);
+  });
+
+  if (dynamicBoMatch) {
+    return {
+      allowed: true,
+      matchedRoleTemplateId: dynamicBoMatch.role_template_id,
+      matchedRoleName: dynamicBoMatch.role_name,
+      outletScope: dynamicBoMatch.outlet_id || 'tenant_wide',
     };
   }
 
@@ -482,6 +503,36 @@ export async function authorize(tx: any, params: AuthorizeParams): Promise<Autho
       outletScope: 'tenant_wide',
     };
   }
+}
+
+/**
+ * Checks whether the principal holds authoritative BusinessOwner authority
+ * for the given tenant and optional outlet scope, using either legacy
+ * `staff_users.role === 'BusinessOwner'` or a verified active system BusinessOwner
+ * dynamic role assignment.
+ */
+export function hasBusinessOwnerAuthority(
+  principal: StaffPrincipal,
+  tenantId: string,
+  outletId?: string | undefined,
+): boolean {
+  if (!principal || principal.tenantId !== tenantId) {
+    return false;
+  }
+  if (principal.role === 'BusinessOwner') {
+    return true;
+  }
+  if (Array.isArray(principal.dynamicRoleAssignments)) {
+    return principal.dynamicRoleAssignments.some((a) => {
+      if (!a.isSystemTemplate) return false;
+      if (a.roleName !== 'BusinessOwner' && a.roleName !== 'Business Owner') return false;
+      if (a.outletId === null) return true;
+      return Boolean(outletId && a.outletId === outletId);
+    });
+  }
+  return Array.isArray(principal.roles) && (
+    principal.roles.includes('BusinessOwner') || principal.roles.includes('Business Owner')
+  );
 }
 
 /**

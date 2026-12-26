@@ -120,6 +120,9 @@ describe('P0-03 Option A — Fastify Opaque Staff Session Cookie Bridge Suite', 
     server = await buildServer({
       fastifyOptions: { logger: false },
       databaseOptions: { db },
+      rateLimitConfig: {
+        staffLogin: { max: 100, timeWindow: 60_000 },
+      },
       jwtVerifierOptions: {
         mode: 'legacy_hs256',
         secret: JWT_SECRET,

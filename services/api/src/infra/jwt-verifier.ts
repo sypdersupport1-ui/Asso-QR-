@@ -282,7 +282,7 @@ export class SupabaseJwtVerifier {
         );
       }
 
-      return this.validateAssignedClaims(verifiedResult.payload as Record<string, any>);
+      return this.validateAssignedClaims(verifiedResult.payload as Record<string, any>, clockTol);
     }
 
     // Legacy verification mode (HS256 or static RS256)
@@ -418,13 +418,16 @@ export class SupabaseJwtVerifier {
       );
     }
 
-    return this.validateAssignedClaims(claims);
+    return this.validateAssignedClaims(claims, tol);
   }
 
   /**
-   * Validates ASSO QR Order mandatory claims (sub, session_id, auth_time).
+   * Validates ASSO QR Order mandatory claims (sub, session_id, auth_time or amr).
    */
-  private validateAssignedClaims(claims: Record<string, any>): VerifiedSupabaseJwt {
+  private validateAssignedClaims(
+    claims: Record<string, any>,
+    clockToleranceSeconds: number = this.clockToleranceSeconds,
+  ): VerifiedSupabaseJwt {
     const nowSeconds = Math.floor(Date.now() / 1000);
 
     // sub (Subject) check
@@ -454,18 +457,7 @@ export class SupabaseJwtVerifier {
       );
     }
 
-    // auth_time check
-    if (
-      claims.auth_time === undefined ||
-      claims.auth_time === null ||
-      typeof claims.auth_time !== 'number'
-    ) {
-      throw new DomainError(
-        'missing_jwt_auth_time',
-        'JWT missing numeric authentication time (auth_time) claim',
-        401,
-      );
-    }
+    const authTime = this.resolveAuthenticationTime(claims, nowSeconds, clockToleranceSeconds);
 
     return {
       sub: claims.sub,
@@ -473,11 +465,143 @@ export class SupabaseJwtVerifier {
       phone: claims.phone,
       role: claims.role,
       sessionId: claims.session_id,
-      authTime: Number(claims.auth_time),
+      authTime,
       iat: Number(claims.iat || nowSeconds),
       exp: Number(claims.exp),
       rawClaims: claims,
     };
+  }
+
+  /**
+   * Resolves the authoritative authentication timestamp (in Unix seconds) from
+   * either top-level `auth_time` or Supabase `amr` authentication entries.
+   *
+   * Never falls back to `iat`, and explicitly excludes `token_refresh`.
+   */
+  private resolveAuthenticationTime(
+    claims: Record<string, any>,
+    nowSeconds: number,
+    clockToleranceSeconds: number,
+  ): number {
+    const maxAllowedTimestamp = nowSeconds + Math.max(0, clockToleranceSeconds);
+
+    if (claims.auth_time !== undefined && claims.auth_time !== null) {
+      if (
+        typeof claims.auth_time !== 'number' ||
+        !Number.isFinite(claims.auth_time) ||
+        claims.auth_time <= 0
+      ) {
+        throw new DomainError(
+          'invalid_jwt_auth_time',
+          'JWT auth_time claim must be a positive finite number',
+          401,
+        );
+      }
+
+      if (claims.auth_time > maxAllowedTimestamp) {
+        throw new DomainError(
+          'invalid_jwt_auth_time',
+          'JWT auth_time claim cannot be in the future',
+          401,
+        );
+      }
+
+      return claims.auth_time;
+    }
+
+    if (claims.amr === undefined || claims.amr === null) {
+      throw new DomainError(
+        'missing_jwt_auth_time',
+        'JWT missing numeric authentication time (auth_time) or amr claim',
+        401,
+      );
+    }
+
+    if (!Array.isArray(claims.amr) || claims.amr.length === 0) {
+      throw new DomainError(
+        'invalid_jwt_auth_time',
+        'JWT amr claim must be a non-empty array',
+        401,
+      );
+    }
+
+    const allowedAuthMethods = new Set([
+      'password',
+      'oauth',
+      'otp',
+      'totp',
+      'magiclink',
+      'email/otp',
+      'phone/otp',
+      'webauthn',
+      'sso/saml',
+      'sso/oidc',
+      'mfa/totp',
+      'recovery',
+      'invite',
+    ]);
+
+    const validAuthTimestamps: number[] = [];
+
+    for (const entry of claims.amr) {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        throw new DomainError(
+          'invalid_jwt_auth_time',
+          'JWT amr entry must be an object with method and timestamp',
+          401,
+        );
+      }
+
+      const method = (entry as Record<string, unknown>).method;
+      const timestamp = (entry as Record<string, unknown>).timestamp;
+
+      if (typeof method !== 'string' || method.trim() === '') {
+        throw new DomainError(
+          'invalid_jwt_auth_time',
+          'JWT amr entry missing valid method string',
+          401,
+        );
+      }
+
+      if (
+        typeof timestamp !== 'number' ||
+        !Number.isFinite(timestamp) ||
+        timestamp <= 0
+      ) {
+        throw new DomainError(
+          'invalid_jwt_auth_time',
+          'JWT amr entry timestamp must be a positive finite number',
+          401,
+        );
+      }
+
+      if (timestamp > maxAllowedTimestamp) {
+        throw new DomainError(
+          'invalid_jwt_auth_time',
+          'JWT amr entry timestamp cannot be in the future',
+          401,
+        );
+      }
+
+      const normalizedMethod = method.trim().toLowerCase();
+      if (normalizedMethod === 'token_refresh') {
+        continue;
+      }
+
+      if (allowedAuthMethods.has(normalizedMethod)) {
+        validAuthTimestamps.push(timestamp);
+      }
+    }
+
+    if (validAuthTimestamps.length === 0) {
+      throw new DomainError(
+        'invalid_jwt_auth_time',
+        'JWT amr claim contains no valid authentication event timestamp',
+        401,
+      );
+    }
+
+    return Math.max(...validAuthTimestamps);
   }
 }
 

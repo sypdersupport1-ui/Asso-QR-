@@ -7,6 +7,7 @@ import {
   listStaffOrders,
   acceptStaffOrderAtomic,
   cancelStaffOrderOperation,
+  deliverSeatOrderOperation,
 } from '../../domain/staff-order-service.ts';
 import {
   updateMasterMenuItemPriceOperation,
@@ -148,7 +149,15 @@ export const staffRoutes: FastifyPluginAsync = async (fastify) => {
    */
   fastify.post(
     '/auth/session',
-    { config: { activityType: 'qualifying_user_action' } },
+    {
+      config: {
+        activityType: 'qualifying_user_action',
+        rateLimit: (fastify as any).rateLimitSecurityConfig?.staffLogin ?? {
+          max: 10,
+          timeWindow: 60_000,
+        },
+      },
+    },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const principal = request.staffPrincipal!;
       const session = request.staffSession!;
@@ -311,6 +320,35 @@ export const staffRoutes: FastifyPluginAsync = async (fastify) => {
       const result = await fastify.withStaffTenantTransaction(principal, async (tx) => {
         return await acceptStaffOrderAtomic(tx, principal, orderId, idempotencyKey);
       });
+
+      return reply.status(200).send(result);
+    },
+  );
+
+  /**
+   * POST /staff/v1/outlets/:outletId/orders/:orderId/deliver
+   * Confirms customer seat delivery for a cinema SeatDelivery order after kitchen handover.
+   */
+  fastify.post(
+    '/outlets/:outletId/orders/:orderId/deliver',
+    { config: { activityType: 'qualifying_user_action' } },
+    async (
+      request: FastifyRequest<{
+        Params: { outletId: string; orderId: string };
+      }>,
+      reply: FastifyReply,
+    ) => {
+      const principal = request.staffPrincipal!;
+      const { outletId, orderId } = request.params;
+      const idempotencyKey = request.headers['idempotency-key'] as string | undefined;
+
+      const result = await fastify.withStaffTenantTransaction(
+        principal,
+        async (tx) => {
+          return await deliverSeatOrderOperation(tx, principal, outletId, orderId, idempotencyKey);
+        },
+        { targetOutletId: outletId },
+      );
 
       return reply.status(200).send(result);
     },

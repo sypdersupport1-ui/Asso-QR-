@@ -20,7 +20,7 @@ import crypto from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { DomainError } from '../plugins/error-handler.ts';
 import type { StaffPrincipal } from '../../../../packages/db/src/infra/transaction-context.ts';
-import { assertAuthorized } from './rbac-service.ts';
+import { assertAuthorized, hasBusinessOwnerAuthority } from './rbac-service.ts';
 import {
   generateRawQrToken,
   encryptQrToken,
@@ -69,10 +69,7 @@ async function assertAdminPermission(
   },
 ): Promise<void> {
   // BusinessOwner has root administrative authority over their tenant
-  if (
-    params.principal.role === 'BusinessOwner' ||
-    (params.principal as any).roles?.includes('BusinessOwner')
-  ) {
+  if (hasBusinessOwnerAuthority(params.principal, params.tenantId, params.outletId)) {
     return;
   }
 
@@ -449,34 +446,30 @@ export async function createServiceContextOperation(
     keyVersion: 1,
   });
 
-  // Insert QR context - token is explicitly NULL to enforce encrypted-at-rest storage (Migration 0026)
+  // Insert QR context - omit 'token' (excluded from asso_app_user INSERT grant) and 'created_at' (uses DB DEFAULT)
   await tx.execute(sql`
     INSERT INTO "qr_contexts" (
       "id",
       "tenant_id",
       "outlet_id",
       "context_id",
-      "token",
       "token_hash",
       "encrypted_token",
       "iv",
       "auth_tag",
       "key_version",
-      "is_revoked",
-      "created_at"
+      "is_revoked"
     ) VALUES (
       ${qrId}::uuid,
       ${params.tenantId}::uuid,
       ${params.outletId}::uuid,
       ${contextId}::uuid,
-      NULL,
       ${enc.tokenHash},
       ${enc.encryptedToken},
       ${enc.iv},
       ${enc.authTag},
       ${enc.keyVersion},
-      false,
-      NOW()
+      false
     )
   `);
 
@@ -590,6 +583,23 @@ export async function updateServiceContextOperation(
     outletId: existing.outlet_id,
   });
 
+  // Reject attempts to update immutable/ungranted columns (asso_app_user UPDATE grant allows only label, is_active, context_generation)
+  if (params.contextType !== undefined || params.usesTableSession !== undefined) {
+    throw new DomainError(
+      'unsupported_context_update_field',
+      'Only label and is_active can be updated on an existing service context',
+      400,
+    );
+  }
+
+  if (params.label === undefined && params.isActive === undefined) {
+    throw new DomainError(
+      'invalid_update_payload',
+      'At least one updatable field (label or is_active) must be provided',
+      400,
+    );
+  }
+
   let newLabel = existing.label;
   if (params.label !== undefined) {
     if (typeof params.label !== 'string' || params.label.trim() === '') {
@@ -619,28 +629,36 @@ export async function updateServiceContextOperation(
     }
   }
 
-  let newType = existing.context_type;
-  if (params.contextType !== undefined) {
-    const validTypes = ['DineIn', 'Counter', 'Takeaway'];
-    if (!validTypes.includes(params.contextType)) {
-      throw new DomainError('invalid_context_type', `Context type must be one of: ${validTypes.join(', ')}`, 400);
-    }
-    newType = params.contextType;
+  if (params.isActive !== undefined && typeof params.isActive !== 'boolean') {
+    throw new DomainError('invalid_parameter', 'is_active must be a boolean', 400);
   }
 
-  const newIsActive = params.isActive !== undefined ? Boolean(params.isActive) : existing.is_active;
-  const newUsesTableSession = params.usesTableSession !== undefined ? Boolean(params.usesTableSession) : existing.uses_table_session;
+  const newIsActive = params.isActive !== undefined ? params.isActive : existing.is_active;
 
-  await tx.execute(sql`
-    UPDATE "service_contexts"
-    SET 
-      "label" = ${newLabel},
-      "context_type" = ${newType},
-      "is_active" = ${newIsActive},
-      "uses_table_session" = ${newUsesTableSession}
-    WHERE "id" = ${params.contextId}::uuid
-      AND "tenant_id" = ${params.tenantId}::uuid
-  `);
+  // Build UPDATE strictly from permitted columns (label, is_active)
+  if (params.label !== undefined && params.isActive !== undefined) {
+    await tx.execute(sql`
+      UPDATE "service_contexts"
+      SET "label" = ${newLabel},
+          "is_active" = ${newIsActive}
+      WHERE "id" = ${params.contextId}::uuid
+        AND "tenant_id" = ${params.tenantId}::uuid
+    `);
+  } else if (params.label !== undefined) {
+    await tx.execute(sql`
+      UPDATE "service_contexts"
+      SET "label" = ${newLabel}
+      WHERE "id" = ${params.contextId}::uuid
+        AND "tenant_id" = ${params.tenantId}::uuid
+    `);
+  } else {
+    await tx.execute(sql`
+      UPDATE "service_contexts"
+      SET "is_active" = ${newIsActive}
+      WHERE "id" = ${params.contextId}::uuid
+        AND "tenant_id" = ${params.tenantId}::uuid
+    `);
+  }
 
   await tx.execute(sql`
     INSERT INTO "role_audit_logs" (
@@ -660,9 +678,9 @@ export async function updateServiceContextOperation(
     },
     current: {
       label: newLabel,
-      contextType: newType,
+      contextType: existing.context_type,
       isActive: newIsActive,
-      usesTableSession: newUsesTableSession,
+      usesTableSession: existing.uses_table_session,
     },
   })}
     )
@@ -751,34 +769,30 @@ export async function rotateServiceContextQrOperation(
     keyVersion: 1,
   });
 
-  // 3. Insert new active token - token is explicitly NULL to enforce encrypted storage
+  // 3. Insert new active token - omit 'token' (excluded from asso_app_user INSERT grant) and 'created_at' (uses DB DEFAULT)
   await tx.execute(sql`
     INSERT INTO "qr_contexts" (
       "id",
       "tenant_id",
       "outlet_id",
       "context_id",
-      "token",
       "token_hash",
       "encrypted_token",
       "iv",
       "auth_tag",
       "key_version",
-      "is_revoked",
-      "created_at"
+      "is_revoked"
     ) VALUES (
       ${newQrId}::uuid,
       ${params.tenantId}::uuid,
       ${existing.outlet_id}::uuid,
       ${params.contextId}::uuid,
-      NULL,
       ${enc.tokenHash},
       ${enc.encryptedToken},
       ${enc.iv},
       ${enc.authTag},
       ${enc.keyVersion},
-      false,
-      NOW()
+      false
     )
   `);
 

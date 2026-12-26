@@ -25,6 +25,24 @@ export async function listStaffOrders(
   const statusFilter = options?.status || 'AwaitingStaffAcceptance';
   const limit = Math.min(options?.limit || 50, 100);
 
+  const cinemaColRes: any = await tx.execute(sql`
+    SELECT COUNT(*)::int AS cnt
+    FROM pg_attribute
+    WHERE attrelid = 'orders'::regclass
+      AND attname IN ('screen_id', 'screen_label', 'seat_number', 'fulfillment_mode')
+      AND NOT attisdropped
+  `);
+  const hasCinemaCols = Number((cinemaColRes.rows || cinemaColRes)[0]?.cnt ?? 0) === 4;
+
+  const deliveryColRes: any = await tx.execute(sql`
+    SELECT COUNT(*)::int AS cnt
+    FROM pg_attribute
+    WHERE attrelid = 'orders'::regclass
+      AND attname IN ('delivered_at', 'delivered_by_staff_id')
+      AND NOT attisdropped
+  `);
+  const hasDeliveryCols = Number((deliveryColRes.rows || deliveryColRes)[0]?.cnt ?? 0) === 2;
+
   const ordersRes: any = await tx.execute(sql`
     SELECT 
       o."id",
@@ -32,6 +50,8 @@ export async function listStaffOrders(
       o."context_id",
       sc."label" as context_label,
       sc."context_type",
+      ${hasCinemaCols ? sql`o."screen_id", o."screen_label", o."seat_number", o."fulfillment_mode",` : sql``}
+      ${hasDeliveryCols ? sql`o."delivered_at", o."delivered_by_staff_id",` : sql``}
       o."status",
       o."daily_order_number",
       o."bill_id",
@@ -129,6 +149,33 @@ export async function listStaffOrders(
     });
   }
 
+  // Check kitchen handover state per order (when kitchen_tickets exists)
+  const handoverByOrderId = new Map<string, boolean>();
+  const ktTableRes: any = await tx.execute(sql`SELECT to_regclass('kitchen_tickets') AS reg`);
+  if (Boolean((ktTableRes.rows || ktTableRes)[0]?.reg)) {
+    const ktRes: any = await tx.execute(sql`
+      SELECT
+        kt."order_id",
+        COUNT(*)::int AS total_tickets,
+        COUNT(*) FILTER (WHERE kt."status" = 'HandedOver')::int AS handed_over_tickets,
+        COUNT(*) FILTER (WHERE kt."status" NOT IN ('HandedOver', 'Cancelled'))::int AS pending_tickets
+      FROM "kitchen_tickets" kt
+      WHERE kt."tenant_id" = ${principal.tenantId}::uuid
+        AND kt."order_id" IN ${sql`(${sql.join(
+          orderIds.map((id: string) => sql`${id}::uuid`),
+          sql`, `,
+        )})`}
+      GROUP BY kt."order_id"
+    `);
+    for (const kr of ktRes.rows || ktRes) {
+      const completed =
+        Number(kr.total_tickets) > 0 &&
+        Number(kr.handed_over_tickets) > 0 &&
+        Number(kr.pending_tickets) === 0;
+      handoverByOrderId.set(kr.order_id, completed);
+    }
+  }
+
   return orderRows.map((r: any) => ({
     id: r.id,
     outletId: r.outlet_id,
@@ -141,6 +188,13 @@ export async function listStaffOrders(
       label: r.context_label,
       type: r.context_type,
     },
+    screenId: r.screen_id ?? null,
+    screenLabel: r.screen_label ?? null,
+    seatNumber: r.seat_number ?? null,
+    fulfillmentMode: r.fulfillment_mode ?? null,
+    kitchenHandoverCompleted: handoverByOrderId.get(r.id) ?? false,
+    deliveredAt: r.delivered_at ? new Date(r.delivered_at).toISOString() : null,
+    deliveredByStaffId: r.delivered_by_staff_id ?? null,
     billId: r.bill_id || null,
     sessionId: r.session_id || null,
     subtotalPaise: Number(r.subtotal_paise),
@@ -224,23 +278,26 @@ export async function acceptStaffOrderAtomic(
   }
 
   // If already released, idempotent return
-  if (initialOrder.status === 'Released' && initialOrder.session_id && initialOrder.bill_id) {
-    const sessRes: any = await tx.execute(sql`
-      SELECT "id", "context_id", "status" FROM "table_sessions" WHERE "id" = ${initialOrder.session_id}::uuid
-    `);
+  if (initialOrder.status === 'Released' && initialOrder.bill_id) {
+    let s: any = null;
+    if (initialOrder.session_id) {
+      const sessRes: any = await tx.execute(sql`
+        SELECT "id", "context_id", "status" FROM "table_sessions" WHERE "id" = ${initialOrder.session_id}::uuid
+      `);
+      s = (sessRes.rows || sessRes)[0] || null;
+    }
     const billRes: any = await tx.execute(sql`
       SELECT "id", "subtotal_paise", "tax_paise", "total_payable_paise" FROM "bills" WHERE "id" = ${initialOrder.bill_id}::uuid
     `);
-    const s = (sessRes.rows || sessRes)[0];
     const b = (billRes.rows || billRes)[0];
 
     const fullOrder = (
       await listStaffOrders(tx, principal, initialOrder.outlet_id, { status: 'Released' })
     ).find((o) => o.id === orderId);
-    if (fullOrder && s && b) {
+    if (fullOrder && b && (!initialOrder.session_id || s)) {
       return {
         order: fullOrder,
-        session: { id: s.id, contextId: s.context_id, status: s.status },
+        session: s ? { id: s.id, contextId: s.context_id, status: s.status } : null,
         bill: {
           id: b.id,
           subtotalPaise: Number(b.subtotal_paise),
@@ -261,9 +318,10 @@ export async function acceptStaffOrderAtomic(
   }
 
   // 2. Canonical Rank 1 Lock Acquisition: service_contexts FOR KEY SHARE (Phase 2E.4B Correction)
+  let usesTableSession = true;
   if (initialOrder.context_id) {
     const contextRes: any = await tx.execute(sql`
-      SELECT "id" FROM "service_contexts"
+      SELECT "id", "uses_table_session" FROM "service_contexts"
       WHERE "tenant_id" = ${principal.tenantId}::uuid
         AND "outlet_id" = ${initialOrder.outlet_id}::uuid
         AND "id" = ${initialOrder.context_id}::uuid
@@ -273,147 +331,224 @@ export async function acceptStaffOrderAtomic(
     if (!contextRows || contextRows.length === 0) {
       throw new DomainError('context_not_found', 'Service context not found', 404);
     }
+    usesTableSession = Boolean(contextRows[0].uses_table_session);
   }
 
-  // 3. Canonical Rank 2 Lock Acquisition: table_sessions FOR UPDATE (SP-03A, SP-03C: max 1 Open session per context)
-  let sessionId: string;
-  const existingSessionRes: any = await tx.execute(sql`
-    SELECT "id", "status"
-    FROM "table_sessions"
-    WHERE "tenant_id" = ${principal.tenantId}::uuid
-      AND "outlet_id" = ${initialOrder.outlet_id}::uuid
-      AND "context_id" = ${initialOrder.context_id}::uuid
-      AND "status" = 'Open'
-    LIMIT 1
-    FOR UPDATE
-  `);
-  const existingSessionRows = existingSessionRes.rows || existingSessionRes;
-
-  if (existingSessionRows && existingSessionRows.length > 0) {
-    sessionId = existingSessionRows[0].id;
-  } else {
-    sessionId = crypto.randomUUID();
-    const insertSessionRes: any = await tx.execute(sql`
-      INSERT INTO "table_sessions" ("id", "tenant_id", "outlet_id", "context_id", "status")
-      VALUES (${sessionId}::uuid, ${principal.tenantId}::uuid, ${initialOrder.outlet_id}::uuid, ${initialOrder.context_id}::uuid, 'Open')
-      ON CONFLICT ("tenant_id", "outlet_id", "context_id") WHERE ("status" = 'Open')
-      DO NOTHING
-      RETURNING "id"
-    `);
-    const insertedRows = insertSessionRes.rows || insertSessionRes;
-    if (!insertedRows || insertedRows.length === 0) {
-      // Concurrent session created by another transaction: re-query and acquire Rank 2 lock
-      const recheckRes: any = await tx.execute(sql`
-        SELECT "id", "status"
-        FROM "table_sessions"
-        WHERE "tenant_id" = ${principal.tenantId}::uuid
-          AND "outlet_id" = ${initialOrder.outlet_id}::uuid
-          AND "context_id" = ${initialOrder.context_id}::uuid
-          AND "status" = 'Open'
-        LIMIT 1
-        FOR UPDATE
-      `);
-      const recheckRows = recheckRes.rows || recheckRes;
-      if (!recheckRows || recheckRows.length === 0) {
-        throw new DomainError('table_session_conflict', 'Unable to resolve table session under concurrent release', 409);
-      }
-      sessionId = recheckRows[0].id;
-    }
-  }
-
-  // 4. Canonical Rank 3 Lock Acquisition: bills FOR UPDATE (Find or create Open bill for this table session)
+  // Branch by billing path:
+  // - DineIn (uses_table_session = true): share one Open table_session & bill per context.
+  // - Non-table / Cinema SeatDelivery (uses_table_session = false): NEVER create/reuse table_sessions;
+  //   lock order first (Rank 4) and create an independent per-order bill (session_id = NULL).
+  let sessionId: string | null = null;
   let billId: string;
   let billSubtotal = Number(initialOrder.subtotal_paise);
   let billTax = Number(initialOrder.tax_paise);
   let billTotal = Number(initialOrder.total_paise);
+  let order: any;
 
-  const existingBillRes: any = await tx.execute(sql`
-    SELECT "id", "subtotal_paise", "tax_paise", "total_payable_paise"
-    FROM "bills"
-    WHERE "tenant_id" = ${principal.tenantId}::uuid
-      AND "outlet_id" = ${initialOrder.outlet_id}::uuid
-      AND "session_id" = ${sessionId}::uuid
-      AND "status" = 'Open'
-    LIMIT 1
-    FOR UPDATE
-  `);
-  const existingBillRows = existingBillRes.rows || existingBillRes;
-
-  if (existingBillRows && existingBillRows.length > 0) {
-    billId = existingBillRows[0].id;
-    billSubtotal += Number(existingBillRows[0].subtotal_paise);
-    billTax += Number(existingBillRows[0].tax_paise);
-    billTotal += Number(existingBillRows[0].total_payable_paise);
-
-    await tx.execute(sql`
-      UPDATE "bills"
-      SET "subtotal_paise" = ${billSubtotal},
-          "tax_paise" = ${billTax},
-          "total_payable_paise" = ${billTotal}
-      WHERE "id" = ${billId}::uuid
+  if (usesTableSession) {
+    // 3. Canonical Rank 2 Lock Acquisition: table_sessions FOR UPDATE (SP-03A, SP-03C: max 1 Open session per context)
+    const existingSessionRes: any = await tx.execute(sql`
+      SELECT "id", "status"
+      FROM "table_sessions"
+      WHERE "tenant_id" = ${principal.tenantId}::uuid
+        AND "outlet_id" = ${initialOrder.outlet_id}::uuid
+        AND "context_id" = ${initialOrder.context_id}::uuid
+        AND "status" = 'Open'
+      LIMIT 1
+      FOR UPDATE
     `);
+    const existingSessionRows = existingSessionRes.rows || existingSessionRes;
+
+    if (existingSessionRows && existingSessionRows.length > 0) {
+      sessionId = existingSessionRows[0].id;
+    } else {
+      sessionId = crypto.randomUUID();
+      const insertSessionRes: any = await tx.execute(sql`
+        INSERT INTO "table_sessions" ("id", "tenant_id", "outlet_id", "context_id", "status")
+        VALUES (${sessionId}::uuid, ${principal.tenantId}::uuid, ${initialOrder.outlet_id}::uuid, ${initialOrder.context_id}::uuid, 'Open')
+        ON CONFLICT ("tenant_id", "outlet_id", "context_id") WHERE ("status" = 'Open')
+        DO NOTHING
+        RETURNING "id"
+      `);
+      const insertedRows = insertSessionRes.rows || insertSessionRes;
+      if (!insertedRows || insertedRows.length === 0) {
+        const recheckRes: any = await tx.execute(sql`
+          SELECT "id", "status"
+          FROM "table_sessions"
+          WHERE "tenant_id" = ${principal.tenantId}::uuid
+            AND "outlet_id" = ${initialOrder.outlet_id}::uuid
+            AND "context_id" = ${initialOrder.context_id}::uuid
+            AND "status" = 'Open'
+          LIMIT 1
+          FOR UPDATE
+        `);
+        const recheckRows = recheckRes.rows || recheckRes;
+        if (!recheckRows || recheckRows.length === 0) {
+          throw new DomainError('table_session_conflict', 'Unable to resolve table session under concurrent release', 409);
+        }
+        sessionId = recheckRows[0].id;
+      }
+    }
+
+    // 4. Canonical Rank 3 Lock Acquisition: bills FOR UPDATE (Find or create Open bill for this table session)
+    const existingBillRes: any = await tx.execute(sql`
+      SELECT "id", "subtotal_paise", "tax_paise", "total_payable_paise"
+      FROM "bills"
+      WHERE "tenant_id" = ${principal.tenantId}::uuid
+        AND "outlet_id" = ${initialOrder.outlet_id}::uuid
+        AND "session_id" = ${sessionId}::uuid
+        AND "status" = 'Open'
+      LIMIT 1
+      FOR UPDATE
+    `);
+    const existingBillRows = existingBillRes.rows || existingBillRes;
+
+    if (existingBillRows && existingBillRows.length > 0) {
+      billId = existingBillRows[0].id;
+      billSubtotal += Number(existingBillRows[0].subtotal_paise);
+      billTax += Number(existingBillRows[0].tax_paise);
+      billTotal += Number(existingBillRows[0].total_payable_paise);
+
+      await tx.execute(sql`
+        UPDATE "bills"
+        SET "subtotal_paise" = ${billSubtotal},
+            "tax_paise" = ${billTax},
+            "total_payable_paise" = ${billTotal}
+        WHERE "id" = ${billId}::uuid
+      `);
+    } else {
+      billId = crypto.randomUUID();
+      await tx.execute(sql`
+        INSERT INTO "bills" (
+          "id", "tenant_id", "outlet_id", "session_id", "subtotal_paise", "tax_paise", "total_payable_paise", "status"
+        ) VALUES (
+          ${billId}::uuid, ${principal.tenantId}::uuid, ${initialOrder.outlet_id}::uuid, ${sessionId}::uuid,
+          ${billSubtotal}, ${billTax}, ${billTotal}, 'Open'
+        )
+      `);
+    }
+
+    // 5. Canonical Rank 4 Lock Acquisition: orders [UUID ASC] FOR UPDATE
+    const lockedOrderRes: any = await tx.execute(sql`
+      SELECT 
+        "id",
+        "outlet_id",
+        "context_id",
+        "status",
+        "subtotal_paise",
+        "tax_paise",
+        "total_paise",
+        "daily_order_number",
+        "bill_id",
+        "session_id",
+        "customer_notes",
+        "created_at"
+      FROM "orders"
+      WHERE "id" = ${orderId}::uuid
+        AND "tenant_id" = ${principal.tenantId}::uuid
+      FOR UPDATE
+    `);
+    const lockedOrderRows = lockedOrderRes.rows || lockedOrderRes;
+    if (!lockedOrderRows || lockedOrderRows.length === 0) {
+      throw new DomainError('order_not_found', 'Order not found in this tenant', 404);
+    }
+    order = lockedOrderRows[0];
+
+    if (order.status === 'Released' && order.bill_id) {
+      const fullOrder = (
+        await listStaffOrders(tx, principal, order.outlet_id, { status: 'Released' })
+      ).find((o) => o.id === orderId);
+      return {
+        order: fullOrder!,
+        session: sessionId ? { id: sessionId, contextId: order.context_id, status: 'Open' } : null,
+        bill: {
+          id: billId,
+          subtotalPaise: billSubtotal,
+          taxPaise: billTax,
+          totalPaise: billTotal,
+          currency: 'INR',
+        },
+      };
+    }
+
+    if (order.status !== 'AwaitingStaffAcceptance') {
+      throw new DomainError(
+        'order_not_in_acceptance_state',
+        `Cannot accept order in '${order.status}' status`,
+        409,
+      );
+    }
   } else {
+    // Non-table / Cinema SeatDelivery: lock order first to prevent duplicate bill creation under concurrency
+    const lockedOrderRes: any = await tx.execute(sql`
+      SELECT 
+        "id",
+        "outlet_id",
+        "context_id",
+        "status",
+        "subtotal_paise",
+        "tax_paise",
+        "total_paise",
+        "daily_order_number",
+        "bill_id",
+        "session_id",
+        "customer_notes",
+        "created_at"
+      FROM "orders"
+      WHERE "id" = ${orderId}::uuid
+        AND "tenant_id" = ${principal.tenantId}::uuid
+      FOR UPDATE
+    `);
+    const lockedOrderRows = lockedOrderRes.rows || lockedOrderRes;
+    if (!lockedOrderRows || lockedOrderRows.length === 0) {
+      throw new DomainError('order_not_found', 'Order not found in this tenant', 404);
+    }
+    order = lockedOrderRows[0];
+
+    if (order.status === 'Released' && order.bill_id) {
+      const billRes: any = await tx.execute(sql`
+        SELECT "id", "subtotal_paise", "tax_paise", "total_payable_paise"
+        FROM "bills"
+        WHERE "id" = ${order.bill_id}::uuid
+      `);
+      const b = (billRes.rows || billRes)[0];
+      const fullOrder = (
+        await listStaffOrders(tx, principal, order.outlet_id, { status: 'Released' })
+      ).find((o) => o.id === orderId);
+      return {
+        order: fullOrder!,
+        session: null,
+        bill: {
+          id: order.bill_id,
+          subtotalPaise: Number(b?.subtotal_paise ?? order.subtotal_paise),
+          taxPaise: Number(b?.tax_paise ?? order.tax_paise),
+          totalPaise: Number(b?.total_payable_paise ?? order.total_paise),
+          currency: 'INR',
+        },
+      };
+    }
+
+    if (order.status !== 'AwaitingStaffAcceptance') {
+      throw new DomainError(
+        'order_not_in_acceptance_state',
+        `Cannot accept order in '${order.status}' status`,
+        409,
+      );
+    }
+
+    billSubtotal = Number(order.subtotal_paise);
+    billTax = Number(order.tax_paise);
+    billTotal = Number(order.total_paise);
     billId = crypto.randomUUID();
+
     await tx.execute(sql`
       INSERT INTO "bills" (
         "id", "tenant_id", "outlet_id", "session_id", "subtotal_paise", "tax_paise", "total_payable_paise", "status"
       ) VALUES (
-        ${billId}::uuid, ${principal.tenantId}::uuid, ${initialOrder.outlet_id}::uuid, ${sessionId}::uuid,
+        ${billId}::uuid, ${principal.tenantId}::uuid, ${order.outlet_id}::uuid, NULL,
         ${billSubtotal}, ${billTax}, ${billTotal}, 'Open'
       )
     `);
-  }
-
-  // 5. Canonical Rank 4 Lock Acquisition: orders [UUID ASC] FOR UPDATE
-  const lockedOrderRes: any = await tx.execute(sql`
-    SELECT 
-      "id",
-      "outlet_id",
-      "context_id",
-      "status",
-      "subtotal_paise",
-      "tax_paise",
-      "total_paise",
-      "daily_order_number",
-      "bill_id",
-      "session_id",
-      "customer_notes",
-      "created_at"
-    FROM "orders"
-    WHERE "id" = ${orderId}::uuid
-      AND "tenant_id" = ${principal.tenantId}::uuid
-    FOR UPDATE
-  `);
-  const lockedOrderRows = lockedOrderRes.rows || lockedOrderRes;
-  if (!lockedOrderRows || lockedOrderRows.length === 0) {
-    throw new DomainError('order_not_found', 'Order not found in this tenant', 404);
-  }
-  const order = lockedOrderRows[0];
-
-  // Re-verify under exclusive order lock
-  if (order.status === 'Released' && order.session_id && order.bill_id) {
-    const fullOrder = (
-      await listStaffOrders(tx, principal, order.outlet_id, { status: 'Released' })
-    ).find((o) => o.id === orderId);
-    return {
-      order: fullOrder!,
-      session: { id: sessionId, contextId: order.context_id, status: 'Open' },
-      bill: {
-        id: billId,
-        subtotalPaise: billSubtotal,
-        taxPaise: billTax,
-        totalPaise: billTotal,
-        currency: 'INR',
-      },
-    };
-  }
-
-  if (order.status !== 'AwaitingStaffAcceptance') {
-    throw new DomainError(
-      'order_not_in_acceptance_state',
-      `Cannot accept order in '${order.status}' status`,
-      409,
-    );
   }
 
   // 6. Fetch outlet timezone configuration (Development business-date fallback)
@@ -448,7 +583,7 @@ export async function acceptStaffOrderAtomic(
     SET "status" = 'Released',
         "daily_order_number" = ${dailyNum},
         "business_date" = ${localCalendarDate}::date,
-        "session_id" = ${sessionId}::uuid,
+        "session_id" = ${sessionId ? sql`${sessionId}::uuid` : null},
         "bill_id" = ${billId}::uuid,
         "accepted_by_staff_id" = ${principal.userId}::uuid,
         "accepted_at" = NOW(),
@@ -479,11 +614,13 @@ export async function acceptStaffOrderAtomic(
 
   return {
     order: fullOrder,
-    session: {
-      id: sessionId,
-      contextId: order.context_id,
-      status: 'Open',
-    },
+    session: sessionId
+      ? {
+          id: sessionId,
+          contextId: order.context_id,
+          status: 'Open',
+        }
+      : null,
     bill: {
       id: billId,
       subtotalPaise: billSubtotal,
@@ -647,5 +784,235 @@ export async function cancelStaffOrderOperation(
     newStatus: 'Cancelled',
     cancelledAt: new Date(updated.terminal_at).toISOString(),
     reason: cancellationReason,
+  };
+}
+
+const SEAT_DELIVERY_AUTHORIZED_ROLES = new Set([
+  'BusinessOwner',
+  'Business Owner',
+  'RestaurantManager',
+  'ShiftSupervisor',
+  'Cashier',
+  'Staff',
+]);
+
+function isAuthorizedSeatDeliveryStaff(
+  principal: StaffPrincipal,
+  outletId: string,
+): boolean {
+  if (Array.isArray(principal.dynamicRoleAssignments)) {
+    const dynamicMatch = principal.dynamicRoleAssignments.some((a) => {
+      if (a.outletId !== null && a.outletId !== outletId) return false;
+      if (a.roleName === 'BusinessOwner' || a.roleName === 'Business Owner') {
+        return a.isSystemTemplate === true;
+      }
+      return SEAT_DELIVERY_AUTHORIZED_ROLES.has(a.roleName);
+    });
+    if (dynamicMatch) return true;
+  }
+  if (Array.isArray(principal.roles)) {
+    if (principal.roles.some((r) => SEAT_DELIVERY_AUTHORIZED_ROLES.has(r))) {
+      return true;
+    }
+  }
+  return SEAT_DELIVERY_AUTHORIZED_ROLES.has(principal.role);
+}
+
+export interface DeliverSeatOrderResult {
+  order: {
+    id: string;
+    outletId: string;
+    status: string;
+    fulfillmentMode: string;
+    screenId: string | null;
+    screenLabel: string | null;
+    seatNumber: string | null;
+    deliveredAt: string | null;
+    deliveredByStaffId: string | null;
+    terminalAt: string | null;
+  };
+  idempotentReplay: boolean;
+}
+
+/**
+ * Confirms customer seat delivery for a cinema SeatDelivery order and transitions
+ * it from Released -> Completed after all kitchen tickets have been handed over.
+ * Never modifies bills, payments, or table sessions.
+ */
+export async function deliverSeatOrderOperation(
+  tx: any,
+  principal: StaffPrincipal,
+  outletId: string,
+  orderId: string,
+  _idempotencyKey?: string,
+): Promise<DeliverSeatOrderResult> {
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!uuidRegex.test(outletId) || !uuidRegex.test(orderId)) {
+    throw new DomainError('invalid_identifier', 'Outlet ID and Order ID must be valid UUIDs', 400);
+  }
+
+  if (!isAuthorizedSeatDeliveryStaff(principal, outletId)) {
+    throw new DomainError(
+      'seat_delivery_unauthorized',
+      'Staff member does not hold an authorized role to confirm seat delivery',
+      403,
+    );
+  }
+
+  // Verify outlet assignment unless tenant-wide system BusinessOwner
+  const isTenantWideBo =
+    Array.isArray(principal.dynamicRoleAssignments) &&
+    principal.dynamicRoleAssignments.some(
+      (a) =>
+        a.outletId === null &&
+        a.isSystemTemplate === true &&
+        (a.roleName === 'BusinessOwner' || a.roleName === 'Business Owner'),
+    );
+  if (!isTenantWideBo) {
+    const assignRes: any = await tx.execute(sql`
+      SELECT 1 FROM "staff_outlet_assignments"
+      WHERE "tenant_id" = ${principal.tenantId}::uuid
+        AND "staff_user_id" = ${principal.userId}::uuid
+        AND "outlet_id" = ${outletId}::uuid
+      LIMIT 1
+    `);
+    if (!((assignRes.rows || assignRes).length > 0)) {
+      throw new DomainError('outlet_access_denied', 'Staff member is not assigned to this outlet', 403);
+    }
+  }
+
+  const deliveryColRes: any = await tx.execute(sql`
+    SELECT COUNT(*)::int AS cnt
+    FROM pg_attribute
+    WHERE attrelid = 'orders'::regclass
+      AND attname IN ('delivered_at', 'delivered_by_staff_id')
+      AND NOT attisdropped
+  `);
+  const hasDeliveryCols = Number((deliveryColRes.rows || deliveryColRes)[0]?.cnt ?? 0) === 2;
+
+  // Rank 4: Lock order row FOR UPDATE
+  const orderRes: any = await tx.execute(sql`
+    SELECT
+      "id",
+      "outlet_id",
+      "status",
+      "fulfillment_mode",
+      "screen_id",
+      "screen_label",
+      "seat_number",
+      "terminal_at"
+      ${hasDeliveryCols ? sql`, "delivered_at", "delivered_by_staff_id"` : sql``}
+    FROM "orders"
+    WHERE "tenant_id" = ${principal.tenantId}::uuid
+      AND "outlet_id" = ${outletId}::uuid
+      AND "id" = ${orderId}::uuid
+    FOR UPDATE
+  `);
+  const order = (orderRes.rows || orderRes)[0];
+  if (!order) {
+    throw new DomainError('order_not_found', 'Order not found in this tenant and outlet', 404);
+  }
+
+  if (order.fulfillment_mode !== 'SeatDelivery') {
+    throw new DomainError(
+      'invalid_fulfillment_mode',
+      'Seat delivery confirmation is only supported for SeatDelivery orders',
+      409,
+    );
+  }
+
+  // Idempotent replay if already Completed
+  if (order.status === 'Completed') {
+    return {
+      order: {
+        id: order.id,
+        outletId: order.outlet_id,
+        status: order.status,
+        fulfillmentMode: order.fulfillment_mode,
+        screenId: order.screen_id ?? null,
+        screenLabel: order.screen_label ?? null,
+        seatNumber: order.seat_number ?? null,
+        deliveredAt: order.delivered_at ? new Date(order.delivered_at).toISOString() : null,
+        deliveredByStaffId: order.delivered_by_staff_id ?? null,
+        terminalAt: order.terminal_at ? new Date(order.terminal_at).toISOString() : null,
+      },
+      idempotentReplay: true,
+    };
+  }
+
+  if (order.status !== 'Released') {
+    throw new DomainError(
+      'invalid_order_transition',
+      `Cannot confirm seat delivery for order in status '${order.status}'`,
+      409,
+    );
+  }
+
+  // Verify kitchen handover is complete across all tickets/items
+  const aggRes: any = await tx.execute(sql`
+    SELECT
+      COUNT(DISTINCT kt.id)::int AS ticket_count,
+      COUNT(DISTINCT kt.id) FILTER (WHERE kt.status NOT IN ('HandedOver', 'Cancelled'))::int AS pending_ticket_count,
+      COALESCE(SUM(kti.handed_over_quantity), 0)::int AS total_handed_over,
+      COALESCE(SUM(kti.awaiting_fulfillment_quantity), 0)::int AS total_awaiting
+    FROM "kitchen_tickets" kt
+    JOIN "kitchen_ticket_items" kti ON kti."ticket_id" = kt."id"
+    WHERE kt."tenant_id" = ${principal.tenantId}::uuid
+      AND kt."outlet_id" = ${outletId}::uuid
+      AND kt."order_id" = ${orderId}::uuid
+  `);
+  const agg = (aggRes.rows || aggRes)[0];
+  if (
+    Number(agg?.ticket_count ?? 0) === 0 ||
+    Number(agg?.pending_ticket_count ?? 0) > 0 ||
+    Number(agg?.total_awaiting ?? 0) > 0 ||
+    Number(agg?.total_handed_over ?? 0) <= 0
+  ) {
+    throw new DomainError(
+      'kitchen_handover_incomplete',
+      'Order cannot be marked delivered before all kitchen tickets have completed handover',
+      409,
+    );
+  }
+
+  const updateRes: any = hasDeliveryCols
+    ? await tx.execute(sql`
+        UPDATE "orders"
+        SET "status" = 'Completed',
+            "delivered_at" = COALESCE("delivered_at", NOW()),
+            "delivered_by_staff_id" = COALESCE("delivered_by_staff_id", ${principal.userId}::uuid),
+            "terminal_at" = COALESCE("terminal_at", NOW())
+        WHERE "tenant_id" = ${principal.tenantId}::uuid
+          AND "outlet_id" = ${outletId}::uuid
+          AND "id" = ${orderId}::uuid
+          AND "status" = 'Released'
+        RETURNING "id", "outlet_id", "status", "fulfillment_mode", "screen_id", "screen_label", "seat_number", "delivered_at", "delivered_by_staff_id", "terminal_at"
+      `)
+    : await tx.execute(sql`
+        UPDATE "orders"
+        SET "status" = 'Completed',
+            "terminal_at" = COALESCE("terminal_at", NOW())
+        WHERE "tenant_id" = ${principal.tenantId}::uuid
+          AND "outlet_id" = ${outletId}::uuid
+          AND "id" = ${orderId}::uuid
+          AND "status" = 'Released'
+        RETURNING "id", "outlet_id", "status", "fulfillment_mode", "screen_id", "screen_label", "seat_number", "terminal_at"
+      `);
+
+  const updated = (updateRes.rows || updateRes)[0];
+  return {
+    order: {
+      id: updated.id,
+      outletId: updated.outlet_id,
+      status: updated.status,
+      fulfillmentMode: updated.fulfillment_mode,
+      screenId: updated.screen_id ?? null,
+      screenLabel: updated.screen_label ?? null,
+      seatNumber: updated.seat_number ?? null,
+      deliveredAt: updated.delivered_at ? new Date(updated.delivered_at).toISOString() : null,
+      deliveredByStaffId: updated.delivered_by_staff_id ?? null,
+      terminalAt: updated.terminal_at ? new Date(updated.terminal_at).toISOString() : null,
+    },
+    idempotentReplay: false,
   };
 }

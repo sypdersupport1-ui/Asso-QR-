@@ -1,7 +1,9 @@
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import cors from '@fastify/cors';
+import rateLimit from '@fastify/rate-limit';
 import crypto from 'node:crypto';
 import databasePlugin, { type FastifyDatabasePluginOptions } from './plugins/database.ts';
-import { registerErrorHandler } from './plugins/error-handler.ts';
+import { registerErrorHandler, DomainError } from './plugins/error-handler.ts';
 import { SupabaseJwtVerifier, type JwtVerifierOptions } from './infra/jwt-verifier.ts';
 import healthRoutes from './modules/health/health.routes.ts';
 import customerRoutes from './modules/customer/customer.routes.ts';
@@ -9,10 +11,20 @@ import staffRoutes from './modules/staff/staff.routes.ts';
 import { contextRoutes } from './modules/admin/context.routes.ts';
 import { validateKeyConfig } from './domain/qr-crypto.ts';
 import { sanitizeLogUrl, sanitizeLogString } from './infra/log-sanitizer.ts';
+import {
+  resolveAllowedCorsOrigins,
+  resolveTrustProxy,
+  resolveRateLimitConfig,
+  type RateLimitSecurityConfig,
+} from './infra/security-config.ts';
 
 declare module 'fastify' {
+  interface FastifyContextConfig {
+    activityType?: string;
+  }
   interface FastifyInstance {
     jwtVerifier: SupabaseJwtVerifier;
+    rateLimitSecurityConfig: RateLimitSecurityConfig;
   }
 }
 
@@ -21,6 +33,9 @@ export interface BuildServerOptions {
   databaseOptions?: FastifyDatabasePluginOptions;
   skipDatabase?: boolean;
   jwtVerifierOptions?: JwtVerifierOptions;
+  corsAllowedOrigins?: string[];
+  trustProxy?: boolean | number | string | string[];
+  rateLimitConfig?: Partial<RateLimitSecurityConfig>;
 }
 
 /**
@@ -35,73 +50,77 @@ export interface BuildServerOptions {
  * 6. Graceful shutdown hooks.
  */
 export async function buildServer(options?: BuildServerOptions): Promise<FastifyInstance> {
-  // Validate cryptographic key configuration at server build time
+  // Validate cryptographic key configuration, CORS allowlist, trusted proxy, and rate limits at build time
   validateKeyConfig();
+  const allowedOrigins = resolveAllowedCorsOrigins(options?.corsAllowedOrigins);
+  const trustProxy = resolveTrustProxy(options?.trustProxy);
+  const rateLimitConfig = resolveRateLimitConfig(options?.rateLimitConfig);
 
   const { logger: userLoggerOpt, ...otherFastifyOptions } = options?.fastifyOptions || {};
   const userLogger = typeof userLoggerOpt === 'object' ? userLoggerOpt : {};
 
   const fastify = Fastify({
     ...otherFastifyOptions,
+    trustProxy,
     genReqId: () => `req_${crypto.randomBytes(12).toString('hex')}`,
     logger:
       userLoggerOpt === false
         ? false
         : {
-            level: process.env.LOG_LEVEL || 'info',
-            serializers: {
-              req(req: any) {
-                return {
-                  method: req.method,
-                  url: sanitizeLogUrl(req.url),
-                  version: req.headers && req.headers['accept-version'],
-                  hostname: req.hostname,
-                  remoteAddress: req.ip,
-                  remotePort: req.socket ? req.socket.remotePort : undefined,
-                };
-              },
-              err(err: any) {
-                return {
-                  type: err.name,
-                  message: sanitizeLogString(err.message),
-                  stack: sanitizeLogString(err.stack),
-                };
-              },
-              ...((userLogger as any).serializers || {}),
+          level: process.env.LOG_LEVEL || 'info',
+          serializers: {
+            req(req: any) {
+              return {
+                method: req.method,
+                url: sanitizeLogUrl(req.url),
+                version: req.headers && req.headers['accept-version'],
+                hostname: req.hostname,
+                remoteAddress: req.ip,
+                remotePort: req.socket ? req.socket.remotePort : undefined,
+              };
             },
-            redact: {
-              paths: [
-                'req.headers.authorization',
-                'req.headers.cookie',
-                'req.headers["set-cookie"]',
-                'req.headers["idempotency-key"]',
-                'req.headers["x-idempotency-key"]',
-                'req.headers["guest-session-token"]',
-                'req.headers["x-guest-session-token"]',
-                'res.headers["set-cookie"]',
-                'headers.authorization',
-                'headers.cookie',
-                'headers["set-cookie"]',
-                'headers["idempotency-key"]',
-                'headers["x-idempotency-key"]',
-                'headers["guest-session-token"]',
-                'headers["x-guest-session-token"]',
-                'req.body.token',
-                'req.body.qr_token',
-                'req.body.raw_token',
-                'req.body.encrypted_token',
-                'req.body.auth_tag',
-                'body.token',
-                'body.qr_token',
-                'body.raw_token',
-                'body.encrypted_token',
-                'body.auth_tag',
-              ],
-              censor: '[REDACTED]',
-              ...((userLogger as any).redact || {}),
+            err(err: any) {
+              return {
+                type: err.name,
+                message: sanitizeLogString(err.message),
+                stack: sanitizeLogString(err.stack),
+              };
             },
-            ...userLogger,
+            ...((userLogger as any).serializers || {}),
           },
+          redact: {
+            paths: [
+              'req.headers.authorization',
+              'req.headers.cookie',
+              'req.headers["set-cookie"]',
+              'req.headers["idempotency-key"]',
+              'req.headers["x-idempotency-key"]',
+              'req.headers["guest-session-token"]',
+              'req.headers["x-guest-session-token"]',
+              'res.headers["set-cookie"]',
+              'headers.authorization',
+              'headers.cookie',
+              'headers["set-cookie"]',
+              'headers["idempotency-key"]',
+              'headers["x-idempotency-key"]',
+              'headers["guest-session-token"]',
+              'headers["x-guest-session-token"]',
+              'req.body.token',
+              'req.body.qr_token',
+              'req.body.raw_token',
+              'req.body.encrypted_token',
+              'req.body.auth_tag',
+              'body.token',
+              'body.qr_token',
+              'body.raw_token',
+              'body.encrypted_token',
+              'body.auth_tag',
+            ],
+            censor: '[REDACTED]',
+            ...((userLogger as any).redact || {}),
+          },
+          ...userLogger,
+        },
   });
 
   // Attach traceId to request context and eliminate non-test principal injection
@@ -135,6 +154,54 @@ export async function buildServer(options?: BuildServerOptions): Promise<Fastify
 
   // Global OpenAPI-compliant error handler
   registerErrorHandler(fastify);
+
+  // Explicit CORS origin allowlist (never wildcard with credentials)
+  await fastify.register(cors, {
+    origin: (origin, cb) => {
+      if (!origin) {
+        cb(null, false);
+        return;
+      }
+      cb(null, allowedOrigins.includes(origin));
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'Idempotency-Key',
+      'X-Idempotency-Key',
+      'x-tracking-token',
+      'X-ASSO-Requested-With',
+    ],
+    exposedHeaders: ['Retry-After'],
+  });
+
+  // Process-local in-memory rate limiting (resets on restart; not shared across instances)
+  fastify.decorate('rateLimitSecurityConfig', rateLimitConfig);
+  await fastify.register(rateLimit, {
+    global: true,
+    max: rateLimitConfig.global.max,
+    timeWindow: rateLimitConfig.global.timeWindow,
+    keyGenerator: (request) => request.ip,
+    addHeadersOnExceeding: {
+      'x-ratelimit-limit': true,
+      'x-ratelimit-remaining': true,
+      'x-ratelimit-reset': true,
+    },
+    addHeaders: {
+      'x-ratelimit-limit': true,
+      'x-ratelimit-remaining': true,
+      'x-ratelimit-reset': true,
+      'retry-after': true,
+    },
+    errorResponseBuilder: () =>
+      new DomainError(
+        'rate_limit_exceeded',
+        'Too many requests. Please try again shortly.',
+        429,
+      ),
+  });
 
   // Decorate Supabase JWT Verifier
   fastify.decorate('jwtVerifier', new SupabaseJwtVerifier(options?.jwtVerifierOptions));

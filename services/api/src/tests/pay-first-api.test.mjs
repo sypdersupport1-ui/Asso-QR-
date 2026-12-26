@@ -168,6 +168,10 @@ test('Phase 2E.4B Fastify Customer Pay-First & Staff Manager Resolution API Suit
     databaseOptions: { db: drizzleDb },
     fastifyOptions: { logger: false },
     testStaffPrincipal: managerPrincipal,
+    rateLimitConfig: {
+      payFirstOrder: { max: 100, timeWindow: 60_000 },
+      global: { max: 500, timeWindow: 60_000 },
+    },
   });
 
   t.after(async () => {

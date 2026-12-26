@@ -1030,3 +1030,340 @@ describe('Supabase JWKS Asymmetric Verification Suite (PO-DIR-ASSO-DEVELOPMENT-E
   });
 });
 
+describe('SupabaseJwtVerifier Auth-Time & AMR Compatibility Suite', () => {
+  const defaultSecret = 'test_supabase_jwt_secret_32_characters_minimum_length!';
+  const validSub = 'e0000000-0000-0000-0000-000000000001';
+  const validSessionId = 'c0000000-0000-0000-0000-000000000001';
+
+  const makeVerifier = (clockToleranceSeconds = 0) =>
+    new SupabaseJwtVerifier({
+      secret: defaultSecret,
+      algorithm: 'HS256',
+      audience: 'authenticated',
+      clockToleranceSeconds,
+    });
+
+  it('1. accepts a valid numeric top-level auth_time', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = createTestSupabaseJwt(
+      {
+        sub: validSub,
+        session_id: validSessionId,
+        auth_time: now - 30,
+      },
+      { secret: defaultSecret },
+    );
+
+    const verified = await makeVerifier().verify(token);
+    assert.equal(verified.authTime, now - 30);
+  });
+
+  it('2. accepts missing auth_time when amr has valid password authentication', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = createTestSupabaseJwt(
+      {
+        sub: validSub,
+        session_id: validSessionId,
+        auth_time: null,
+        amr: [{ method: 'password', timestamp: now - 45 }],
+      },
+      { secret: defaultSecret },
+    );
+
+    const verified = await makeVerifier().verify(token);
+    assert.equal(verified.authTime, now - 45);
+  });
+
+  it('3. accepts missing auth_time when amr has valid oauth authentication', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = createTestSupabaseJwt(
+      {
+        sub: validSub,
+        session_id: validSessionId,
+        auth_time: null,
+        amr: [{ method: 'oauth', timestamp: now - 60 }],
+      },
+      { secret: defaultSecret },
+    );
+
+    const verified = await makeVerifier().verify(token);
+    assert.equal(verified.authTime, now - 60);
+  });
+
+  it('4. accepts missing auth_time when amr has valid otp or totp authentication', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    for (const method of ['otp', 'totp']) {
+      const token = createTestSupabaseJwt(
+        {
+          sub: validSub,
+          session_id: validSessionId,
+          auth_time: null,
+          amr: [{ method, timestamp: now - 20 }],
+        },
+        { secret: defaultSecret },
+      );
+
+      const verified = await makeVerifier().verify(token);
+      assert.equal(verified.authTime, now - 20);
+    }
+  });
+
+  it('5. resolves multiple legitimate MFA amr factors to latest completion timestamp', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = createTestSupabaseJwt(
+      {
+        sub: validSub,
+        session_id: validSessionId,
+        auth_time: null,
+        amr: [
+          { method: 'password', timestamp: now - 120 },
+          { method: 'totp', timestamp: now - 90 },
+        ],
+      },
+      { secret: defaultSecret },
+    );
+
+    const verified = await makeVerifier().verify(token);
+    assert.equal(verified.authTime, now - 90);
+  });
+
+  it('6. rejects amr containing only token_refresh with 401', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = createTestSupabaseJwt(
+      {
+        sub: validSub,
+        session_id: validSessionId,
+        auth_time: null,
+        amr: [{ method: 'token_refresh', timestamp: now - 10 }],
+      },
+      { secret: defaultSecret },
+    );
+
+    await assert.rejects(
+      async () => await makeVerifier().verify(token),
+      (err) => {
+        assert(err instanceof DomainError);
+        assert.equal(err.code, 'invalid_jwt_auth_time');
+        assert.equal(err.statusCode, 401);
+        return true;
+      },
+    );
+  });
+
+  it('7. excludes token_refresh when paired with password in amr', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = createTestSupabaseJwt(
+      {
+        sub: validSub,
+        session_id: validSessionId,
+        auth_time: null,
+        amr: [
+          { method: 'password', timestamp: now - 3600 },
+          { method: 'token_refresh', timestamp: now - 5 },
+        ],
+      },
+      { secret: defaultSecret },
+    );
+
+    const verified = await makeVerifier().verify(token);
+    assert.equal(verified.authTime, now - 3600);
+  });
+
+  it('8. rejects missing auth_time and missing amr even when iat is present (never substitutes iat)', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = createTestSupabaseJwt(
+      {
+        sub: validSub,
+        session_id: validSessionId,
+        auth_time: null,
+        iat: now - 15,
+      },
+      { secret: defaultSecret },
+    );
+
+    await assert.rejects(
+      async () => await makeVerifier().verify(token),
+      (err) => {
+        assert(err instanceof DomainError);
+        assert.equal(err.code, 'missing_jwt_auth_time');
+        assert.equal(err.statusCode, 401);
+        return true;
+      },
+    );
+  });
+
+  it('9. rejects empty or non-array amr claim with 401', async () => {
+    for (const badAmr of [[], {}, 'password', 123]) {
+      const token = createTestSupabaseJwt(
+        {
+          sub: validSub,
+          session_id: validSessionId,
+          auth_time: null,
+          amr: badAmr,
+        },
+        { secret: defaultSecret },
+      );
+
+      await assert.rejects(
+        async () => await makeVerifier().verify(token),
+        (err) => {
+          assert(err instanceof DomainError);
+          assert.equal(err.code, 'invalid_jwt_auth_time');
+          assert.equal(err.statusCode, 401);
+          return true;
+        },
+      );
+    }
+  });
+
+  it('10. rejects malformed amr entries with 401', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    for (const badEntry of [null, 'password', [], { timestamp: now }, { method: '   ', timestamp: now }]) {
+      const token = createTestSupabaseJwt(
+        {
+          sub: validSub,
+          session_id: validSessionId,
+          auth_time: null,
+          amr: [badEntry],
+        },
+        { secret: defaultSecret },
+      );
+
+      await assert.rejects(
+        async () => await makeVerifier().verify(token),
+        (err) => {
+          assert(err instanceof DomainError);
+          assert.equal(err.code, 'invalid_jwt_auth_time');
+          assert.equal(err.statusCode, 401);
+          return true;
+        },
+      );
+    }
+  });
+
+  it('11. rejects non-numeric or non-positive auth_time and amr timestamps with 401', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const badValues = [String(now), 0, -100, null];
+    for (const badVal of badValues) {
+      if (badVal !== null) {
+        const tokenAuthTime = createTestSupabaseJwt(
+          {
+            sub: validSub,
+            session_id: validSessionId,
+            auth_time: badVal,
+          },
+          { secret: defaultSecret },
+        );
+        await assert.rejects(
+          async () => await makeVerifier().verify(tokenAuthTime),
+          (err) => err instanceof DomainError && err.code === 'invalid_jwt_auth_time' && err.statusCode === 401,
+        );
+      }
+
+      const tokenAmr = createTestSupabaseJwt(
+        {
+          sub: validSub,
+          session_id: validSessionId,
+          auth_time: null,
+          amr: [{ method: 'password', timestamp: badVal }],
+        },
+        { secret: defaultSecret },
+      );
+      await assert.rejects(
+        async () => await makeVerifier().verify(tokenAmr),
+        (err) => err instanceof DomainError && err.code === 'invalid_jwt_auth_time' && err.statusCode === 401,
+      );
+    }
+  });
+
+  it('12. rejects future auth_time and future amr timestamps beyond clock tolerance', async () => {
+    const now = Math.floor(Date.now() / 1000);
+
+    const futureAuthTimeToken = createTestSupabaseJwt(
+      {
+        sub: validSub,
+        session_id: validSessionId,
+        auth_time: now + 300,
+      },
+      { secret: defaultSecret },
+    );
+
+    await assert.rejects(
+      async () => await makeVerifier(5).verify(futureAuthTimeToken),
+      (err) => err instanceof DomainError && err.code === 'invalid_jwt_auth_time' && err.statusCode === 401,
+    );
+
+    const futureAmrToken = createTestSupabaseJwt(
+      {
+        sub: validSub,
+        session_id: validSessionId,
+        auth_time: null,
+        amr: [{ method: 'password', timestamp: now + 300 }],
+      },
+      { secret: defaultSecret },
+    );
+
+    await assert.rejects(
+      async () => await makeVerifier(5).verify(futureAmrToken),
+      (err) => err instanceof DomainError && err.code === 'invalid_jwt_auth_time' && err.statusCode === 401,
+    );
+  });
+
+  it('13. preserves exp, iss, aud, and session_id validations when amr is valid', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const verifier = new SupabaseJwtVerifier({
+      secret: defaultSecret,
+      algorithm: 'HS256',
+      audience: 'authenticated',
+      issuer: 'https://yznwzcouhqgnovwqcgla.supabase.co/auth/v1',
+    });
+
+    const expiredAmrToken = createTestSupabaseJwt(
+      {
+        sub: validSub,
+        session_id: validSessionId,
+        auth_time: null,
+        amr: [{ method: 'password', timestamp: now - 30 }],
+        exp: now - 10,
+        iss: 'https://yznwzcouhqgnovwqcgla.supabase.co/auth/v1',
+      },
+      { secret: defaultSecret },
+    );
+    await assert.rejects(
+      async () => await verifier.verify(expiredAmrToken),
+      (err) => err instanceof DomainError && err.code === 'jwt_expired' && err.statusCode === 401,
+    );
+
+    const badIssAmrToken = createTestSupabaseJwt(
+      {
+        sub: validSub,
+        session_id: validSessionId,
+        auth_time: null,
+        amr: [{ method: 'password', timestamp: now - 30 }],
+        iss: 'https://wrong-project.supabase.co/auth/v1',
+      },
+      { secret: defaultSecret },
+    );
+    await assert.rejects(
+      async () => await verifier.verify(badIssAmrToken),
+      (err) => err instanceof DomainError && err.code === 'invalid_jwt_issuer' && err.statusCode === 401,
+    );
+
+    const badSessionIdAmrToken = createTestSupabaseJwt(
+      {
+        sub: validSub,
+        session_id: 'not-a-uuid',
+        auth_time: null,
+        amr: [{ method: 'password', timestamp: now - 30 }],
+        iss: 'https://yznwzcouhqgnovwqcgla.supabase.co/auth/v1',
+      },
+      { secret: defaultSecret },
+    );
+    await assert.rejects(
+      async () => await verifier.verify(badSessionIdAmrToken),
+      (err) => err instanceof DomainError && err.code === 'invalid_provider_session_id' && err.statusCode === 401,
+    );
+  });
+});
+
+
