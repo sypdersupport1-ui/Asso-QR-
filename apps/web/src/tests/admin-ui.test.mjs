@@ -113,15 +113,15 @@ test('Workstream 1A Admin UI & Architecture Boundary Verification', async (t) =>
     }
   });
 
-  await t.test('4. Root portal page (apps/web/src/app/page.tsx) exposes Workstream 1A Admin workflows', () => {
+  await t.test('4. Root landing page (apps/web/src/app/page.tsx) exposes customer ordering and staff/admin entry', () => {
     const rootPagePath = path.resolve(webSrcDir, 'app/page.tsx');
     assert.ok(fs.existsSync(rootPagePath), 'Root landing page must exist');
     const content = fs.readFileSync(rootPagePath, 'utf8');
+    assert.ok(content.includes('/order'), 'Root page must link to customer cinema ordering');
+    assert.ok(content.includes('/customer'), 'Root page must link to customer QR entry');
+    assert.ok(content.includes('/login'), 'Root page must link to staff login');
     assert.ok(content.includes('/admin'), 'Root page must link to admin shell');
-    assert.ok(content.includes('/admin/business'), 'Root page must link to business admin');
-    assert.ok(content.includes('/admin/menu/items'), 'Root page must link to menu items admin');
-    assert.ok(content.includes('/admin/staff'), 'Root page must link to staff admin');
-    assert.ok(content.includes('/admin/approval-policies'), 'Root page must link to approval policies admin');
+    assert.doesNotMatch(content, /ord-mock-01|mock-track-token|Phase 2E\.5/);
   });
 
   await t.test('5. packages/api-client/src/index.ts exports all required Workstream 1A administration client methods', () => {

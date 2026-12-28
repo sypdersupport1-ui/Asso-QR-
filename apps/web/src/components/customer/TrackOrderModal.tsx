@@ -91,11 +91,11 @@ export const TrackOrderModal: FC<TrackOrderModalProps> = ({
       const res = await apiClient.getCustomerOrder(trimmedOrderId);
       const fetchedOrder = res.order;
 
-      // Securely persist tracking context for this browser session
+      // Securely persist tracking context from actual API response fields
       saveRecentOrder({
         orderId: fetchedOrder.id,
-        tenantId: fetchedOrder.id, // safe fallback
-        outletId: currentQrToken ?? 'outlet-default',
+        tenantId: fetchedOrder.tenant_id ?? '',
+        outletId: fetchedOrder.outlet_id ?? '',
         trackingToken: fetchedOrder.tracking_token,
         qrToken: currentQrToken,
         dailyOrderNumber: fetchedOrder.daily_order_number,

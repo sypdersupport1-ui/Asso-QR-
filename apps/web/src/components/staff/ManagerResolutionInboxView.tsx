@@ -79,7 +79,7 @@ export const ManagerResolutionInboxView: FC<ManagerResolutionInboxProps> = ({
         idempotencyKey,
         staffSessionToken
       );
-      setStatusMessage(`Remaining balance collected. Order released to kitchen.`);
+      setStatusMessage('Remaining balance collected. Order released to kitchen.');
       await loadInbox();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -101,7 +101,7 @@ export const ManagerResolutionInboxView: FC<ManagerResolutionInboxProps> = ({
         idempotencyKey,
         staffSessionToken
       );
-      setStatusMessage(`Partial amount refunded. Order marked Cancelled.`);
+      setStatusMessage('Partial amount refunded. Order marked Cancelled.');
       await loadInbox();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -123,7 +123,7 @@ export const ManagerResolutionInboxView: FC<ManagerResolutionInboxProps> = ({
         idempotencyKey,
         staffSessionToken
       );
-      setStatusMessage(`Funds routed to external receipt ledger. Order marked Cancelled.`);
+      setStatusMessage('Funds routed to external receipt ledger. Order marked Cancelled.');
       await loadInbox();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -134,139 +134,275 @@ export const ManagerResolutionInboxView: FC<ManagerResolutionInboxProps> = ({
   };
 
   return (
-    <div className="p-6 max-w-5xl mx-auto">
-      <div className="flex justify-between items-center mb-6">
+    <div style={{ padding: '24px 16px', maxWidth: '1080px', margin: '0 auto', boxSizing: 'border-box' }}>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '12px',
+          marginBottom: '24px',
+        }}
+      >
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">POS Manager Resolution Inbox</h1>
-          <p className="text-sm text-gray-500">
-            Orders requiring manual manager intervention due to partial payments ($0 &lt; N &lt; T$)
+          <h1 style={{ fontSize: '22px', fontWeight: 800, color: '#0F172A', margin: '0 0 4px 0' }}>
+            POS Manager Resolution Inbox
+          </h1>
+          <p style={{ fontSize: '14px', color: '#64748B', margin: 0 }}>
+            Orders requiring manual manager intervention due to partial payments (0 &lt; N &lt; T)
           </p>
         </div>
         <button
+          type="button"
           onClick={() => {
             void loadInbox();
           }}
           disabled={loading}
-          className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm font-medium rounded"
+          style={{
+            padding: '10px 16px',
+            backgroundColor: '#F1F5F9',
+            border: '1px solid #CBD5E1',
+            color: '#334155',
+            fontSize: '13px',
+            fontWeight: 600,
+            borderRadius: '8px',
+            cursor: loading ? 'not-allowed' : 'pointer',
+          }}
         >
           Refresh Inbox
         </button>
       </div>
 
       {statusMessage && (
-        <div className="mb-4 p-3 bg-blue-50 border border-blue-200 text-blue-800 text-sm rounded">
+        <div
+          role="status"
+          style={{
+            marginBottom: '16px',
+            padding: '12px 14px',
+            backgroundColor: '#EFF6FF',
+            border: '1px solid #BFDBFE',
+            color: '#1E40AF',
+            fontSize: '13px',
+            borderRadius: '10px',
+          }}
+        >
           {statusMessage}
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+          gap: '20px',
+          alignItems: 'start',
+        }}
+      >
         {/* Left Column: Orders List */}
-        <div className="md:col-span-1 border rounded-lg p-4 bg-white shadow-sm">
-          <h2 className="text-base font-semibold mb-3">Pending Orders ({orders.length})</h2>
+        <div
+          style={{
+            border: '1px solid #E2E8F0',
+            borderRadius: '14px',
+            padding: '16px',
+            backgroundColor: '#FFFFFF',
+            boxShadow: '0 1px 3px rgba(15, 23, 42, 0.06)',
+          }}
+        >
+          <h2 style={{ fontSize: '15px', fontWeight: 700, color: '#0F172A', margin: '0 0 12px 0' }}>
+            Pending Orders ({orders.length})
+          </h2>
           {loading && orders.length === 0 ? (
-            <p className="text-sm text-gray-500">Loading...</p>
+            <p style={{ fontSize: '13px', color: '#64748B', margin: 0 }}>Loading...</p>
           ) : orders.length === 0 ? (
-            <p className="text-sm text-gray-400">No orders require manager resolution.</p>
+            <p style={{ fontSize: '13px', color: '#94A3B8', margin: 0 }}>
+              No orders require manager resolution.
+            </p>
           ) : (
-            <div className="space-y-2">
-              {orders.map((o) => (
-                <div
-                  key={o.id}
-                  onClick={() => {
-                    void selectOrder(o.id);
-                  }}
-                  className={`p-3 border rounded cursor-pointer transition ${
-                    selectedOrder?.order.id === o.id
-                      ? 'border-blue-500 bg-blue-50'
-                      : 'border-gray-200 hover:bg-gray-50'
-                  }`}
-                >
-                  <div className="font-mono text-xs text-gray-500">Order: {o.id.slice(0, 8)}...</div>
-                  <div className="text-sm font-bold text-gray-800">
-                    Total: ₹{(o.total_paise / 100).toFixed(2)}
-                  </div>
-                  <div className="text-xs text-red-600 mt-1">Requires Manager Action</div>
-                </div>
-              ))}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {orders.map((o) => {
+                const isSelected = selectedOrder?.order.id === o.id;
+                return (
+                  <button
+                    key={o.id}
+                    type="button"
+                    onClick={() => {
+                      void selectOrder(o.id);
+                    }}
+                    style={{
+                      width: '100%',
+                      textAlign: 'left',
+                      padding: '12px',
+                      borderRadius: '10px',
+                      border: isSelected ? '2px solid #2563EB' : '1px solid #E2E8F0',
+                      backgroundColor: isSelected ? '#EFF6FF' : '#FFFFFF',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ fontFamily: 'monospace', fontSize: '12px', color: '#64748B' }}>
+                      Order: {o.id.slice(0, 8)}...
+                    </div>
+                    <div style={{ fontSize: '14px', fontWeight: 700, color: '#0F172A', marginTop: '2px' }}>
+                      Total: ₹{(o.total_paise / 100).toFixed(2)}
+                    </div>
+                    <div style={{ fontSize: '12px', color: '#DC2626', marginTop: '4px', fontWeight: 600 }}>
+                      Requires Manager Action
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
 
         {/* Right Column: Order Detail & Resolution Actions */}
-        <div className="md:col-span-2 border rounded-lg p-6 bg-white shadow-sm">
+        <div
+          style={{
+            border: '1px solid #E2E8F0',
+            borderRadius: '14px',
+            padding: '20px',
+            backgroundColor: '#FFFFFF',
+            boxShadow: '0 1px 3px rgba(15, 23, 42, 0.06)',
+          }}
+        >
           {selectedOrder ? (
             <div>
-              <h2 className="text-lg font-bold text-gray-900 mb-2">Order Resolution Details</h2>
-              <div className="grid grid-cols-2 gap-4 mb-4 text-sm">
+              <h2 style={{ fontSize: '17px', fontWeight: 800, color: '#0F172A', margin: '0 0 14px 0' }}>
+                Order Resolution Details
+              </h2>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                  gap: '12px',
+                  marginBottom: '18px',
+                  fontSize: '13px',
+                }}
+              >
                 <div>
-                  <span className="text-gray-500">Order ID:</span>
-                  <div className="font-mono">{selectedOrder.order.id}</div>
+                  <div style={{ color: '#64748B', marginBottom: '2px' }}>Order ID</div>
+                  <div style={{ fontFamily: 'monospace', color: '#0F172A', wordBreak: 'break-all' }}>
+                    {selectedOrder.order.id}
+                  </div>
                 </div>
                 <div>
-                  <span className="text-gray-500">Status:</span>
-                  <div className="font-semibold text-purple-700">{selectedOrder.order.status}</div>
+                  <div style={{ color: '#64748B', marginBottom: '2px' }}>Status</div>
+                  <div style={{ fontWeight: 700, color: '#7E22CE' }}>{selectedOrder.order.status}</div>
                 </div>
                 <div>
-                  <span className="text-gray-500">Total Payable (T):</span>
-                  <div className="font-bold">₹{(selectedOrder.order.total_paise / 100).toFixed(2)}</div>
+                  <div style={{ color: '#64748B', marginBottom: '2px' }}>Total Payable (T)</div>
+                  <div style={{ fontWeight: 700, color: '#0F172A' }}>
+                    ₹{(selectedOrder.order.total_paise / 100).toFixed(2)}
+                  </div>
                 </div>
                 <div>
-                  <span className="text-gray-500">Captured (N):</span>
-                  <div className="font-bold text-green-700">
+                  <div style={{ color: '#64748B', marginBottom: '2px' }}>Captured (N)</div>
+                  <div style={{ fontWeight: 700, color: '#15803D' }}>
                     ₹{(selectedOrder.total_captured_paise / 100).toFixed(2)}
                   </div>
                 </div>
                 <div>
-                  <span className="text-gray-500">Remaining Balance (T - N):</span>
-                  <div className="font-bold text-red-600">
+                  <div style={{ color: '#64748B', marginBottom: '2px' }}>Remaining Balance (T - N)</div>
+                  <div style={{ fontWeight: 700, color: '#DC2626' }}>
                     ₹{(selectedOrder.remaining_balance_paise / 100).toFixed(2)}
                   </div>
                 </div>
               </div>
 
               {/* Captures breakdown */}
-              <div className="mb-6">
-                <h3 className="text-sm font-semibold text-gray-700 mb-2">Recorded Captures</h3>
-                <div className="border rounded divide-y text-xs">
-                  {selectedOrder.captures.map((c) => (
-                    <div key={c.id} className="p-2 flex justify-between">
-                      <span>
+              <div style={{ marginBottom: '20px' }}>
+                <h3 style={{ fontSize: '13px', fontWeight: 700, color: '#334155', margin: '0 0 8px 0' }}>
+                  Recorded Captures
+                </h3>
+                <div style={{ border: '1px solid #E2E8F0', borderRadius: '10px', overflow: 'hidden' }}>
+                  {selectedOrder.captures.map((c, idx) => (
+                    <div
+                      key={c.id}
+                      style={{
+                        padding: '10px 12px',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        fontSize: '12px',
+                        borderTop: idx > 0 ? '1px solid #E2E8F0' : 'none',
+                      }}
+                    >
+                      <span style={{ color: '#475569' }}>
                         {c.provider} ({c.id.slice(0, 8)}...)
                       </span>
-                      <span className="font-bold">₹{(c.amount_paise / 100).toFixed(2)}</span>
+                      <span style={{ fontWeight: 700, color: '#0F172A' }}>
+                        ₹{(c.amount_paise / 100).toFixed(2)}
+                      </span>
                     </div>
                   ))}
                 </div>
               </div>
 
               {/* Resolution Action Buttons */}
-              <div className="border-t pt-4">
-                <h3 className="text-sm font-semibold text-gray-800 mb-3">Choose Resolution Action:</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div style={{ borderTop: '1px solid #E2E8F0', paddingTop: '16px' }}>
+                <h3 style={{ fontSize: '13px', fontWeight: 700, color: '#0F172A', margin: '0 0 12px 0' }}>
+                  Choose Resolution Action:
+                </h3>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+                    gap: '10px',
+                  }}
+                >
                   <button
+                    type="button"
                     disabled={actionInProgress}
                     onClick={() => {
                       void handleCollectBalance('Cash');
                     }}
-                    className="p-3 bg-green-600 hover:bg-green-700 text-white rounded text-sm font-semibold text-center"
+                    style={{
+                      padding: '12px',
+                      backgroundColor: '#16A34A',
+                      color: '#FFFFFF',
+                      border: 'none',
+                      borderRadius: '10px',
+                      fontSize: '13px',
+                      fontWeight: 700,
+                      cursor: actionInProgress ? 'not-allowed' : 'pointer',
+                    }}
                   >
                     Action 1: Collect Balance (Cash) &amp; Release
                   </button>
                   <button
+                    type="button"
                     disabled={actionInProgress}
                     onClick={() => {
                       void handleRefundPartial();
                     }}
-                    className="p-3 bg-red-600 hover:bg-red-700 text-white rounded text-sm font-semibold text-center"
+                    style={{
+                      padding: '12px',
+                      backgroundColor: '#DC2626',
+                      color: '#FFFFFF',
+                      border: 'none',
+                      borderRadius: '10px',
+                      fontSize: '13px',
+                      fontWeight: 700,
+                      cursor: actionInProgress ? 'not-allowed' : 'pointer',
+                    }}
                   >
                     Action 2: Disburse Full Refund &amp; Cancel
                   </button>
                   <button
+                    type="button"
                     disabled={actionInProgress}
                     onClick={() => {
                       void handleRouteExternalReceipt();
                     }}
-                    className="p-3 bg-gray-700 hover:bg-gray-800 text-white rounded text-sm font-semibold text-center"
+                    style={{
+                      padding: '12px',
+                      backgroundColor: '#334155',
+                      color: '#FFFFFF',
+                      border: 'none',
+                      borderRadius: '10px',
+                      fontSize: '13px',
+                      fontWeight: 700,
+                      cursor: actionInProgress ? 'not-allowed' : 'pointer',
+                    }}
                   >
                     Action 3: Route to External Receipt &amp; Cancel
                   </button>
@@ -274,8 +410,8 @@ export const ManagerResolutionInboxView: FC<ManagerResolutionInboxProps> = ({
               </div>
             </div>
           ) : (
-            <div className="text-center py-12 text-gray-400">
-              Select an order from the list on the left to review captures and take action.
+            <div style={{ textAlign: 'center', padding: '48px 16px', color: '#94A3B8', fontSize: '14px' }}>
+              Select an order from the list to review captures and take action.
             </div>
           )}
         </div>
@@ -283,4 +419,3 @@ export const ManagerResolutionInboxView: FC<ManagerResolutionInboxProps> = ({
     </div>
   );
 };
-

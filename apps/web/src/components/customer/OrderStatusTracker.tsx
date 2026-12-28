@@ -121,12 +121,12 @@ export const OrderStatusTracker: FC<OrderStatusTrackerProps> = ({ orderId }) => 
       setMissingTrackingCode(false);
       setLastUpdated(new Date().toLocaleTimeString());
 
-      // If tracking context wasn't saved yet, save it
+      // If tracking context wasn't saved yet, persist only verified API identifiers
       if (!storedTracking) {
         saveRecentOrder({
           orderId: snapshot.id,
-          tenantId: snapshot.id,
-          outletId: loadLastQrToken() ?? 'outlet-default',
+          tenantId: snapshot.tenant_id ?? '',
+          outletId: snapshot.outlet_id ?? '',
           trackingToken: snapshot.tracking_token,
           qrToken: loadLastQrToken() ?? undefined,
           dailyOrderNumber: snapshot.daily_order_number,
@@ -275,8 +275,8 @@ export const OrderStatusTracker: FC<OrderStatusTrackerProps> = ({ orderId }) => 
                   const res = await apiClient.getCustomerOrder(orderId, trimmed);
                   saveRecentOrder({
                     orderId,
-                    tenantId: 'tenant-default',
-                    outletId: 'outlet-default',
+                    tenantId: res.order.tenant_id ?? '',
+                    outletId: res.order.outlet_id ?? '',
                     trackingToken: trimmed,
                     dailyOrderNumber: res.order.daily_order_number,
                     createdAt: res.order.created_at,
@@ -421,9 +421,18 @@ export const OrderStatusTracker: FC<OrderStatusTrackerProps> = ({ orderId }) => 
   const nextDemoSteps = getNextDemoStatuses(order.status);
 
   const storedTracking = loadOrderTracking(orderId);
-  const businessName = storedTracking?.businessName ?? 'The Spice Pavilion';
-  const outletName = storedTracking?.outletName ?? 'The Spice Pavilion — Koramangala Flagship';
-  const tableLabel = storedTracking?.tableLabel ?? 'Table 4 • Dine In';
+  const isCinemaOrder = Boolean(
+    order?.fulfillment_mode === 'SeatDelivery' || order?.seat_number || storedTracking?.seatNumber,
+  );
+  const businessName =
+    storedTracking?.businessName ??
+    (isCinemaOrder ? 'Cinema Ordering' : 'Order Tracking');
+  const outletName =
+    storedTracking?.outletName ??
+    (order.outlet_id ? `Outlet ${order.outlet_id.slice(0, 8)}` : '');
+  const tableLabel =
+    storedTracking?.tableLabel ??
+    (order?.fulfillment_mode === 'Takeaway' ? 'Takeaway / Counter' : 'Dine In');
 
   const toneStyles: Record<typeof statusView.tone, { bg: string; color: string; border: string }> = {
     info: { bg: '#EFF6FF', color: '#1D4ED8', border: '#BFDBFE' },
@@ -456,10 +465,14 @@ export const OrderStatusTracker: FC<OrderStatusTrackerProps> = ({ orderId }) => 
             {businessName}
           </div>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '4px', flexWrap: 'wrap' }}>
-            <span data-testid="outlet-name-display" style={{ fontSize: '12px', color: '#64748B' }}>
-              {outletName}
-            </span>
-            <span style={{ fontSize: '12px', color: '#CBD5E1' }}>•</span>
+            {outletName ? (
+              <>
+                <span data-testid="outlet-name-display" style={{ fontSize: '12px', color: '#64748B' }}>
+                  {outletName}
+                </span>
+                <span style={{ fontSize: '12px', color: '#CBD5E1' }}>•</span>
+              </>
+            ) : null}
             {(order?.seat_number || storedTracking?.seatNumber) ? (
               <span
                 data-testid="cinema-order-destination"

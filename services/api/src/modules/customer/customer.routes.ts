@@ -1172,6 +1172,8 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
       return reply.status(200).send({
         order: {
           id: order.id,
+          tenant_id: order.tenant_id,
+          outlet_id: order.outlet_id,
           status: order.status,
           daily_order_number:
             order.daily_order_number != null

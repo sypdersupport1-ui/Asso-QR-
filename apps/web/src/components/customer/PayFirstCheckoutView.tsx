@@ -413,7 +413,7 @@ export const PayFirstCheckoutView: FC<PayFirstCheckoutProps> = ({
               data-testid="confirmation-order-number"
               style={{ fontSize: '20px', fontWeight: 900, color: '#0F172A' }}
             >
-              {confirmedOrderNumber ?? '#003'}
+              {confirmedOrderNumber ?? 'Confirmed'}
             </span>
           </div>
 

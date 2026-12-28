@@ -359,6 +359,8 @@ export interface CinemaScreenAdminItem {
 
 export interface CustomerOrderResponse {
   id: string;
+  tenant_id?: string;
+  outlet_id?: string;
   status: string;
   daily_order_number: string | null;
   bill_id: string | null;
@@ -2692,28 +2694,31 @@ export class ApiClient {
     return res.json();
   }
 
-  async revokeAdminStaffRole(assignmentIdOrStaffId: string, payloadOrToken?: any, staffSessionToken?: string): Promise<any> {
-    let body: any;
-    let token: string;
-    if (typeof payloadOrToken === 'object') {
-      body = {
-        staff_user_id: assignmentIdOrStaffId,
-        role_name: payloadOrToken.roleName || payloadOrToken.role_name,
-        outlet_id: payloadOrToken.outletId || payloadOrToken.outlet_id,
-      };
-      token = staffSessionToken || '';
-    } else {
-      body = { assignment_id: assignmentIdOrStaffId };
-      token = payloadOrToken || '';
+  async revokeAdminStaffRole(
+    assignmentIdOrPayload: string | { assignment_id?: string; assignmentId?: string },
+    staffSessionToken?: string,
+  ): Promise<any> {
+    const assignmentId =
+      typeof assignmentIdOrPayload === 'string'
+        ? assignmentIdOrPayload
+        : assignmentIdOrPayload?.assignment_id || assignmentIdOrPayload?.assignmentId;
+
+    if (!assignmentId || typeof assignmentId !== 'string' || assignmentId.trim() === '') {
+      throw new Error('assignment_id is required to revoke a staff role assignment');
+    }
+
+    const token = staffSessionToken || '';
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
     }
 
     const res = await this.staffFetch(`${this.baseUrl}/staff/v1/admin/staff/roles/revoke`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(body),
+      headers,
+      body: JSON.stringify({ assignment_id: assignmentId.trim() }),
     });
     if (!res.ok) {
       await this.handleApiError(res, 'Failed to revoke role assignment');

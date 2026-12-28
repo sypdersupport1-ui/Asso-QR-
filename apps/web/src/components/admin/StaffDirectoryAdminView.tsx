@@ -3,15 +3,27 @@
 import { useState, useEffect, type FC, type FormEvent } from 'react';
 import type { ApiClient } from '@asso/api-client';
 
+export interface StaffRoleAssignmentItem {
+  id: string;
+  roleTemplateId?: string;
+  roleName: string;
+  roleType?: string;
+  outletId?: string | null;
+  outletName?: string | null;
+  status?: string;
+}
+
 export interface AdminStaffUser {
   id: string;
   fullName: string;
+  name?: string;
   phoneNumber?: string;
   phone?: string;
   email?: string;
   isActive: boolean;
   roles?: string[];
-  assignedOutlets?: string[];
+  roleAssignments?: StaffRoleAssignmentItem[];
+  assignedOutlets?: Array<string | { outletId: string; outletName?: string }>;
 }
 
 export interface StaffRoleItem {
@@ -52,12 +64,31 @@ export const StaffDirectoryAdminView: FC<StaffDirectoryAdminViewProps> = ({
     try {
       setLoading(true);
       setError(null);
-      const staffRes = (await apiClient.listStaff(staffSessionToken)) as AdminStaffUser[];
-      const rolesRes = (await apiClient.listRoleTemplates(staffSessionToken).catch(() => [])) as StaffRoleItem[];
-      setStaffList(Array.isArray(staffRes) ? staffRes : []);
-      setRoles(Array.isArray(rolesRes) ? rolesRes : []);
-      if (Array.isArray(rolesRes) && rolesRes.length > 0 && !selectedRoleToAssign) {
-        setSelectedRoleToAssign(rolesRes[0]?.name ?? '');
+      const staffRes = (await apiClient.listStaff(staffSessionToken)) as any[];
+      const rolesRes = (await apiClient.listRoleTemplates(staffSessionToken).catch(() => [])) as any[];
+      const normalizedStaff: AdminStaffUser[] = (Array.isArray(staffRes) ? staffRes : []).map((s) => {
+        const assignments: StaffRoleAssignmentItem[] = Array.isArray(s.roleAssignments)
+          ? s.roleAssignments
+          : [];
+        const roleNames = Array.isArray(s.roles)
+          ? s.roles
+          : assignments.map((a) => a.roleName).filter(Boolean);
+        return {
+          ...s,
+          fullName: s.fullName || s.name || s.email || 'Staff Member',
+          isActive: s.isActive ?? s.is_active ?? true,
+          roles: roleNames,
+          roleAssignments: assignments,
+        };
+      });
+      const normalizedRoles: StaffRoleItem[] = (Array.isArray(rolesRes) ? rolesRes : []).map((r) => ({
+        id: r.id,
+        name: r.name || r.roleName || r.role_name,
+      }));
+      setStaffList(normalizedStaff);
+      setRoles(normalizedRoles);
+      if (normalizedRoles.length > 0 && !selectedRoleToAssign) {
+        setSelectedRoleToAssign(normalizedRoles[0]?.name ?? '');
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to load staff directory';
@@ -149,20 +180,22 @@ export const StaffDirectoryAdminView: FC<StaffDirectoryAdminViewProps> = ({
     }
   };
 
-  const handleRevokeRole = async (roleName: string) => {
+  const handleRevokeRole = async (roleName: string, assignmentId?: string) => {
     if (!managingStaff) return;
+    const resolvedAssignmentId =
+      assignmentId ||
+      managingStaff.roleAssignments?.find((ra) => ra.roleName === roleName)?.id;
+
+    if (!resolvedAssignmentId) {
+      setError(`Cannot revoke "${roleName}": no active dynamic assignment ID found for this user.`);
+      return;
+    }
+
     if (!window.confirm(`Revoke role "${roleName}" from ${managingStaff.fullName}?`)) return;
     try {
       setError(null);
       setSuccess(null);
-      await apiClient.revokeStaffRole(
-        managingStaff.id,
-        {
-          roleName,
-          outletId,
-        },
-        staffSessionToken
-      );
+      await apiClient.revokeStaffRole(resolvedAssignmentId, staffSessionToken);
       setSuccess(`Role "${roleName}" revoked from ${managingStaff.fullName}.`);
       void loadData();
       setManagingStaff(null);
@@ -555,10 +588,16 @@ export const StaffDirectoryAdminView: FC<StaffDirectoryAdminViewProps> = ({
                 Currently Assigned Roles
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                {managingStaff.roles && managingStaff.roles.length > 0 ? (
-                  managingStaff.roles.map((r: string) => (
+                {((managingStaff.roleAssignments && managingStaff.roleAssignments.length > 0)
+                  ? managingStaff.roleAssignments.map((ra) => ({ key: ra.id, roleName: ra.roleName, assignmentId: ra.id }))
+                  : (managingStaff.roles ?? []).map((r) => ({ key: r, roleName: r, assignmentId: undefined }))
+                ).length > 0 ? (
+                  ((managingStaff.roleAssignments && managingStaff.roleAssignments.length > 0)
+                    ? managingStaff.roleAssignments.map((ra) => ({ key: ra.id, roleName: ra.roleName, assignmentId: ra.id }))
+                    : (managingStaff.roles ?? []).map((r) => ({ key: r, roleName: r, assignmentId: undefined }))
+                  ).map((item) => (
                     <span
-                      key={r}
+                      key={item.key}
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
@@ -571,11 +610,11 @@ export const StaffDirectoryAdminView: FC<StaffDirectoryAdminViewProps> = ({
                         color: '#1D4ED8',
                       }}
                     >
-                      {r}
+                      {item.roleName}
                       <button
                         type="button"
                         onClick={() => {
-                          void handleRevokeRole(r);
+                          void handleRevokeRole(item.roleName, item.assignmentId);
                         }}
                         style={{
                           background: 'none',
