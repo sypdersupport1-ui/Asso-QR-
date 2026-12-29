@@ -1346,28 +1346,70 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
         const lineRows = linesRes.rows || linesRes;
 
         let kitchenHandoverCompleted = false;
+        let projectedStatus = order.status;
         const ktRegRes: any = await executor.execute(sql`SELECT to_regclass('kitchen_tickets') AS reg`);
         if (Boolean((ktRegRes.rows || ktRegRes)[0]?.reg)) {
           const ktAggRes: any = await executor.execute(sql`
             SELECT
               COUNT(*)::int AS total_tickets,
               COUNT(*) FILTER (WHERE "status" = 'HandedOver')::int AS handed_over_tickets,
-              COUNT(*) FILTER (WHERE "status" NOT IN ('HandedOver', 'Cancelled'))::int AS pending_tickets
+              COUNT(*) FILTER (WHERE "status" NOT IN ('HandedOver', 'Cancelled'))::int AS pending_tickets,
+              COUNT(*) FILTER (WHERE "status" IN ('Preparing', 'Ready', 'HandedOver'))::int AS started_tickets,
+              COUNT(*) FILTER (WHERE "status" IN ('Ready', 'HandedOver'))::int AS ready_tickets,
+              COUNT(*) FILTER (WHERE "status" <> 'Cancelled')::int AS active_tickets
             FROM "kitchen_tickets"
             WHERE "tenant_id" = ${order.tenant_id}::uuid
               AND "order_id" = ${normalizedOrderId}::uuid
           `);
           const ktAgg = (ktAggRes.rows || ktAggRes)[0];
+          const totalTickets = Number(ktAgg?.total_tickets ?? 0);
+          const handedOverTickets = Number(ktAgg?.handed_over_tickets ?? 0);
+          const pendingTickets = Number(ktAgg?.pending_tickets ?? 0);
           kitchenHandoverCompleted =
-            Number(ktAgg?.total_tickets ?? 0) > 0 &&
-            Number(ktAgg?.handed_over_tickets ?? 0) > 0 &&
-            Number(ktAgg?.pending_tickets ?? 0) === 0;
+            totalTickets > 0 && handedOverTickets > 0 && pendingTickets === 0;
+
+          if (order.status === 'Released' && !kitchenHandoverCompleted && totalTickets > 0) {
+            const ktiRegRes: any = await executor.execute(sql`SELECT to_regclass('kitchen_ticket_items') AS reg`);
+            if (Boolean((ktiRegRes.rows || ktiRegRes)[0]?.reg)) {
+              const ktiAggRes: any = await executor.execute(sql`
+                SELECT
+                  COUNT(*) FILTER (WHERE kt."status" <> 'Cancelled' AND kti."status" <> 'Cancelled' AND kti."ordered_quantity" > 0)::int AS active_items,
+                  COUNT(*) FILTER (WHERE kt."status" <> 'Cancelled' AND kti."status" <> 'Cancelled' AND kti."ordered_quantity" > 0 AND kti."status" IN ('Preparing', 'Ready', 'HandedOver'))::int AS started_items,
+                  COUNT(*) FILTER (WHERE kt."status" <> 'Cancelled' AND kti."status" <> 'Cancelled' AND kti."ordered_quantity" > 0 AND kti."status" IN ('Ready', 'HandedOver'))::int AS ready_items
+                FROM "kitchen_ticket_items" kti
+                JOIN "kitchen_tickets" kt
+                  ON kt."tenant_id" = kti."tenant_id"
+                 AND kt."id" = kti."ticket_id"
+                WHERE kt."tenant_id" = ${order.tenant_id}::uuid
+                  AND kt."order_id" = ${normalizedOrderId}::uuid
+              `);
+              const ktiAgg = (ktiAggRes.rows || ktiAggRes)[0];
+              const activeItems = Number(ktiAgg?.active_items ?? 0);
+              const startedItems = Number(ktiAgg?.started_items ?? 0);
+              const readyItems = Number(ktiAgg?.ready_items ?? 0);
+
+              if (activeItems > 0 && readyItems === activeItems) {
+                projectedStatus = 'Ready';
+              } else if (startedItems > 0) {
+                projectedStatus = 'Preparing';
+              }
+            } else {
+              const activeTickets = Number(ktAgg?.active_tickets ?? 0);
+              const startedTickets = Number(ktAgg?.started_tickets ?? 0);
+              const readyTickets = Number(ktAgg?.ready_tickets ?? 0);
+              if (activeTickets > 0 && readyTickets === activeTickets) {
+                projectedStatus = 'Ready';
+              } else if (startedTickets > 0) {
+                projectedStatus = 'Preparing';
+              }
+            }
+          }
         }
 
-        return { order, lineRows, kitchenHandoverCompleted };
+        return { order, lineRows, kitchenHandoverCompleted, projectedStatus };
       };
 
-      const { order, lineRows, kitchenHandoverCompleted } = guestToken
+      const { order, lineRows, kitchenHandoverCompleted, projectedStatus } = guestToken
         ? await withGuestSessionTransaction(fastify.db, guestToken, async (tx, session) =>
             await runOrderLookup(tx, session.id),
           )
@@ -1381,7 +1423,7 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
           id: order.id,
           tenant_id: order.tenant_id,
           outlet_id: order.outlet_id,
-          status: order.status,
+          status: projectedStatus,
           daily_order_number:
             order.daily_order_number != null
               ? `#${String(order.daily_order_number).padStart(3, '0')}`
