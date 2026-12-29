@@ -521,4 +521,276 @@ describe('Development Target Safety Guard Test Suite (Option B: Positive Whiteli
       },
     );
   });
+
+  // PO-DIR-VERCEL-PREVIEW-DEVELOPMENT-GUARD-FIX-01: 10-case Environment Classification Test Matrix
+  it('26. Environment Classification Matrix: Vercel Preview Demo PASS vs Production/Mismatch/Unknown/Local-Prod BLOCKED', () => {
+    const validSupabaseUrl = `https://${validDevRef}.supabase.co`;
+
+    // Case 1: Local development + authorized dev DB -> PASS
+    const localDev = validateDevelopmentDatabaseTarget({
+      entryPoint: 'runtime',
+      connectionUrl: validPoolerRuntimeUrl,
+      supabaseUrl: validSupabaseUrl,
+      devProjectRef: validDevRef,
+      nodeEnv: 'development',
+      vercelEnv: '',
+      deployEnv: '',
+    });
+    assert.equal(localDev.deploymentClassification, 'local_development');
+
+    // Case 2: Test environment -> PASS
+    const testEnv = validateDevelopmentDatabaseTarget({
+      entryPoint: 'runtime',
+      connectionUrl: validPoolerRuntimeUrl,
+      devProjectRef: validDevRef,
+      nodeEnv: 'test',
+      vercelEnv: '',
+      deployEnv: '',
+    });
+    assert.equal(testEnv.deploymentClassification, 'test');
+
+    // Case 3: Vercel Preview + NODE_ENV=production + VERCEL=1 + correct demo configuration -> PASS
+    const previewEnv = validateDevelopmentDatabaseTarget({
+      entryPoint: 'runtime',
+      connectionUrl: validPoolerRuntimeUrl,
+      supabaseUrl: validSupabaseUrl,
+      devProjectRef: validDevRef,
+      nodeEnv: 'production',
+      vercelMarker: '1',
+      vercelEnv: 'preview',
+      deployEnv: 'demo',
+    });
+    assert.equal(previewEnv.deploymentClassification, 'vercel_preview_demo');
+    assert.equal(previewEnv.sslRequired, true);
+    assert.equal(previewEnv.role, `asso_app_user.${validDevRef}`);
+
+    // Case 4: Vercel Production + development Supabase -> BLOCKED
+    assert.throws(
+      () =>
+        validateDevelopmentDatabaseTarget({
+          entryPoint: 'runtime',
+          connectionUrl: validPoolerRuntimeUrl,
+          supabaseUrl: validSupabaseUrl,
+          devProjectRef: validDevRef,
+          nodeEnv: 'production',
+          vercelEnv: 'production',
+          deployEnv: 'demo',
+        }),
+      (err) => err instanceof DevelopmentTargetSafetyError && err.code === 'PRODUCTION_DEPLOYMENT_REJECTED',
+    );
+
+    // Case 5: Vercel Preview + incorrect project reference -> BLOCKED
+    assert.throws(
+      () =>
+        validateDevelopmentDatabaseTarget({
+          entryPoint: 'runtime',
+          connectionUrl: validPoolerRuntimeUrl,
+          supabaseUrl: validSupabaseUrl,
+          devProjectRef: 'wrongprojectref12345',
+          nodeEnv: 'production',
+          vercelMarker: '1',
+          vercelEnv: 'preview',
+          deployEnv: 'demo',
+        }),
+      (err) => err instanceof DevelopmentTargetSafetyError && err.code === 'UNKNOWN_DEV_PROJECT_REF',
+    );
+
+    // Case 6: Vercel Preview + missing ASSO_DEPLOY_ENV -> BLOCKED
+    assert.throws(
+      () =>
+        validateDevelopmentDatabaseTarget({
+          entryPoint: 'runtime',
+          connectionUrl: validPoolerRuntimeUrl,
+          supabaseUrl: validSupabaseUrl,
+          devProjectRef: validDevRef,
+          nodeEnv: 'production',
+          vercelMarker: '1',
+          vercelEnv: 'preview',
+          deployEnv: '',
+        }),
+      (err) => err instanceof DevelopmentTargetSafetyError && err.code === 'INVALID_NODE_ENV',
+    );
+
+    // Case 7: Vercel Preview + incorrect SUPABASE_URL project -> BLOCKED
+    assert.throws(
+      () =>
+        validateDevelopmentDatabaseTarget({
+          entryPoint: 'runtime',
+          connectionUrl: validPoolerRuntimeUrl,
+          supabaseUrl: 'https://otherprojectref12345.supabase.co',
+          devProjectRef: validDevRef,
+          nodeEnv: 'production',
+          vercelMarker: '1',
+          vercelEnv: 'preview',
+          deployEnv: 'demo',
+        }),
+      (err) => err instanceof DevelopmentTargetSafetyError && err.code === 'SUPABASE_URL_MISMATCH',
+    );
+
+    // Case 8: Missing or unknown VERCEL_ENV in a hosted deployment -> BLOCKED
+    const origVercel = process.env.VERCEL;
+    process.env.VERCEL = '1';
+    try {
+      assert.throws(
+        () =>
+          validateDevelopmentDatabaseTarget({
+            entryPoint: 'runtime',
+            connectionUrl: validPoolerRuntimeUrl,
+            supabaseUrl: validSupabaseUrl,
+            devProjectRef: validDevRef,
+            nodeEnv: 'production',
+            vercelEnv: '',
+            deployEnv: 'demo',
+          }),
+        (err) => err instanceof DevelopmentTargetSafetyError && err.code === 'INVALID_DEPLOYMENT_ENV',
+      );
+      assert.throws(
+        () =>
+          validateDevelopmentDatabaseTarget({
+            entryPoint: 'runtime',
+            connectionUrl: validPoolerRuntimeUrl,
+            supabaseUrl: validSupabaseUrl,
+            devProjectRef: validDevRef,
+            nodeEnv: 'development',
+            vercelEnv: 'staging',
+            deployEnv: 'demo',
+          }),
+        (err) => err instanceof DevelopmentTargetSafetyError && err.code === 'INVALID_DEPLOYMENT_ENV',
+      );
+    } finally {
+      if (origVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = origVercel;
+    }
+
+    // Case 9: Local NODE_ENV=production without an approved deployment context -> BLOCKED
+    assert.throws(
+      () =>
+        validateDevelopmentDatabaseTarget({
+          entryPoint: 'runtime',
+          connectionUrl: validPoolerRuntimeUrl,
+          supabaseUrl: validSupabaseUrl,
+          devProjectRef: validDevRef,
+          nodeEnv: 'production',
+          vercelEnv: '',
+          deployEnv: '',
+        }),
+      (err) => err instanceof DevelopmentTargetSafetyError && err.code === 'INVALID_NODE_ENV',
+    );
+
+    // Case 10: Existing TLS verification requirements remain enforced in Vercel Preview
+    assert.throws(
+      () =>
+        validateDevelopmentDatabaseTarget({
+          entryPoint: 'runtime',
+          connectionUrl: `postgresql://asso_app_user.${validDevRef}:pass@aws-0-ap-south-1.pooler.supabase.com:5432/postgres`,
+          supabaseUrl: validSupabaseUrl,
+          devProjectRef: validDevRef,
+          nodeEnv: 'production',
+          vercelMarker: '1',
+          vercelEnv: 'preview',
+          deployEnv: 'demo',
+        }),
+      (err) => err instanceof DevelopmentTargetSafetyError && err.code === 'SSL_REQUIRED',
+    );
+  });
+
+  // PO-DIR-PREVIEW-GUARD-VERCEL-IDENTITY-HARDENING-01: Explicit VERCEL=1 & EntryPoint/SUPABASE_URL Hardening
+  it('27. Requires VERCEL=1, entryPoint=runtime, and explicit SUPABASE_URL for vercel_preview_demo', () => {
+    const validSupabaseUrl = `https://${validDevRef}.supabase.co`;
+
+    // 1. Valid Preview configuration with VERCEL=1 -> PASS
+    const ok = validateDevelopmentDatabaseTarget({
+      entryPoint: 'runtime',
+      connectionUrl: validPoolerRuntimeUrl,
+      supabaseUrl: validSupabaseUrl,
+      devProjectRef: validDevRef,
+      nodeEnv: 'production',
+      vercelMarker: '1',
+      vercelEnv: 'preview',
+      deployEnv: 'demo',
+    });
+    assert.equal(ok.deploymentClassification, 'vercel_preview_demo');
+
+    // 2. Preview configuration without VERCEL -> BLOCKED
+    assert.throws(
+      () =>
+        validateDevelopmentDatabaseTarget({
+          entryPoint: 'runtime',
+          connectionUrl: validPoolerRuntimeUrl,
+          supabaseUrl: validSupabaseUrl,
+          devProjectRef: validDevRef,
+          nodeEnv: 'production',
+          vercelMarker: '',
+          vercelEnv: 'preview',
+          deployEnv: 'demo',
+        }),
+      (err) => err instanceof DevelopmentTargetSafetyError && err.code === 'INVALID_NODE_ENV',
+    );
+
+    // 3. Preview configuration with incorrect VERCEL value -> BLOCKED
+    for (const badMarker of ['0', 'true', 'local']) {
+      assert.throws(
+        () =>
+          validateDevelopmentDatabaseTarget({
+            entryPoint: 'runtime',
+            connectionUrl: validPoolerRuntimeUrl,
+            supabaseUrl: validSupabaseUrl,
+            devProjectRef: validDevRef,
+            nodeEnv: 'production',
+            vercelMarker: badMarker,
+            vercelEnv: 'preview',
+            deployEnv: 'demo',
+          }),
+        (err) => err instanceof DevelopmentTargetSafetyError && err.code === 'INVALID_NODE_ENV',
+      );
+    }
+
+    // 4. Preview migration entry point -> BLOCKED
+    assert.throws(
+      () =>
+        validateDevelopmentDatabaseTarget({
+          entryPoint: 'migration',
+          connectionUrl: `postgresql://postgres.${validDevRef}:pass@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require`,
+          supabaseUrl: validSupabaseUrl,
+          devProjectRef: validDevRef,
+          nodeEnv: 'production',
+          vercelMarker: '1',
+          vercelEnv: 'preview',
+          deployEnv: 'demo',
+        }),
+      (err) => err instanceof DevelopmentTargetSafetyError && err.code === 'INVALID_NODE_ENV',
+    );
+
+    // 5. Preview seed entry point -> BLOCKED
+    assert.throws(
+      () =>
+        validateDevelopmentDatabaseTarget({
+          entryPoint: 'seed',
+          connectionUrl: `postgresql://postgres.${validDevRef}:pass@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require`,
+          supabaseUrl: validSupabaseUrl,
+          devProjectRef: validDevRef,
+          nodeEnv: 'production',
+          vercelMarker: '1',
+          vercelEnv: 'preview',
+          deployEnv: 'demo',
+        }),
+      (err) => err instanceof DevelopmentTargetSafetyError && err.code === 'INVALID_NODE_ENV',
+    );
+
+    // 6. Preview configuration with missing SUPABASE_URL -> BLOCKED
+    assert.throws(
+      () =>
+        validateDevelopmentDatabaseTarget({
+          entryPoint: 'runtime',
+          connectionUrl: validPoolerRuntimeUrl,
+          supabaseUrl: '',
+          devProjectRef: validDevRef,
+          nodeEnv: 'production',
+          vercelMarker: '1',
+          vercelEnv: 'preview',
+          deployEnv: 'demo',
+        }),
+      (err) => err instanceof DevelopmentTargetSafetyError && err.code === 'MISSING_SUPABASE_URL',
+    );
+  });
 });

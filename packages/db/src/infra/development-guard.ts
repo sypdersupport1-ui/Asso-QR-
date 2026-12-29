@@ -32,6 +32,9 @@ export interface DevelopmentTargetValidationParams {
   connectionUrl?: string;
   supabaseUrl?: string;
   nodeEnv?: string;
+  vercelMarker?: string;
+  vercelEnv?: string;
+  deployEnv?: string;
   devProjectRef?: string;
   allowLocalhost?: boolean;
   knownProductionProjectRef?: string;
@@ -40,6 +43,7 @@ export interface DevelopmentTargetValidationParams {
 export interface ValidatedDevelopmentTarget {
   entryPoint: TargetEntryPoint;
   devProjectRef: string;
+  deploymentClassification: 'local_development' | 'test' | 'vercel_preview_demo';
   connectionMode: 'direct' | 'session_pooler' | 'localhost';
   host: string;
   port: number;
@@ -95,12 +99,55 @@ export function validateDevelopmentDatabaseTarget(
 ): ValidatedDevelopmentTarget {
   const { entryPoint, allowLocalhost = false } = params;
 
-  // 1. Environment Check
-  const nodeEnv = params.nodeEnv ?? process.env.NODE_ENV;
-  if (!nodeEnv || (nodeEnv !== 'development' && nodeEnv !== 'test')) {
+  // 1. Environment & Deployment Classification Check
+  // Separate runtime mode (NODE_ENV) from deployment classification (VERCEL_ENV + ASSO_DEPLOY_ENV).
+  const nodeEnv = (params.nodeEnv ?? process.env.NODE_ENV)?.trim();
+  const vercelMarker = (params.vercelMarker ?? process.env.VERCEL)?.trim();
+  const vercelEnv = (params.vercelEnv ?? process.env.VERCEL_ENV)?.trim();
+  const deployEnv = (params.deployEnv ?? process.env.ASSO_DEPLOY_ENV)?.trim();
+  const isHostedVercel = Boolean(
+    vercelEnv || vercelMarker === '1' || vercelMarker === 'true',
+  );
+
+  // Never allow Production deployment context to use the Development target guard
+  if (vercelEnv === 'production' || deployEnv === 'production') {
+    throw new DevelopmentTargetSafetyError(
+      'PRODUCTION_DEPLOYMENT_REJECTED',
+      `Development target guard cannot execute in Production deployment context (VERCEL_ENV='${vercelEnv || 'undefined'}', ASSO_DEPLOY_ENV='${deployEnv || 'undefined'}').`,
+    );
+  }
+
+  // In a hosted Vercel deployment, VERCEL_ENV must be explicitly 'preview'
+  if (isHostedVercel && vercelEnv !== 'preview') {
+    throw new DevelopmentTargetSafetyError(
+      'INVALID_DEPLOYMENT_ENV',
+      `Hosted Vercel deployment requires VERCEL_ENV='preview' for Development/Demo target access. Received VERCEL_ENV='${vercelEnv || 'undefined'}'.`,
+    );
+  }
+
+  let deploymentClassification: 'local_development' | 'test' | 'vercel_preview_demo';
+  if (nodeEnv === 'development') {
+    deploymentClassification = 'local_development';
+  } else if (nodeEnv === 'test') {
+    deploymentClassification = 'test';
+  } else if (nodeEnv === 'production') {
+    // NODE_ENV=production is permitted ONLY for verified Vercel Preview Demo runtime
+    if (
+      vercelMarker !== '1' ||
+      vercelEnv !== 'preview' ||
+      deployEnv !== 'demo' ||
+      entryPoint !== 'runtime'
+    ) {
+      throw new DevelopmentTargetSafetyError(
+        'INVALID_NODE_ENV',
+        `NODE_ENV='production' is strictly forbidden outside verified Vercel Preview Demo runtime (VERCEL='1', VERCEL_ENV='preview', ASSO_DEPLOY_ENV='demo', entryPoint='runtime'). Received VERCEL='${vercelMarker || 'undefined'}', VERCEL_ENV='${vercelEnv || 'undefined'}', ASSO_DEPLOY_ENV='${deployEnv || 'undefined'}', entryPoint='${entryPoint}'.`,
+      );
+    }
+    deploymentClassification = 'vercel_preview_demo';
+  } else {
     throw new DevelopmentTargetSafetyError(
       'INVALID_NODE_ENV',
-      `NODE_ENV must be 'development' (or 'test'). Received: '${nodeEnv || 'undefined'}'. Production execution is strictly forbidden.`,
+      `NODE_ENV must be 'development', 'test', or verified Vercel Preview Demo 'production'. Received: '${nodeEnv || 'undefined'}'.`,
     );
   }
 
@@ -145,8 +192,14 @@ export function validateDevelopmentDatabaseTarget(
     }
   }
 
-  // 6. Supabase URL Verification (if provided)
+  // 6. Supabase URL Verification (mandatory in Vercel Preview Demo; validated whenever provided)
   const supabaseUrl = (params.supabaseUrl ?? process.env.SUPABASE_URL)?.trim();
+  if (deploymentClassification === 'vercel_preview_demo' && !supabaseUrl) {
+    throw new DevelopmentTargetSafetyError(
+      'MISSING_SUPABASE_URL',
+      'SUPABASE_URL is required in Vercel Preview Demo deployments to verify target project consistency.',
+    );
+  }
   if (supabaseUrl) {
     if (productionRefToReject && supabaseUrl.includes(productionRefToReject)) {
       throw new DevelopmentTargetSafetyError(
@@ -225,6 +278,7 @@ export function validateDevelopmentDatabaseTarget(
     return {
       entryPoint,
       devProjectRef,
+      deploymentClassification,
       connectionMode: 'localhost',
       host,
       port,
@@ -314,6 +368,7 @@ export function validateDevelopmentDatabaseTarget(
     return {
       entryPoint,
       devProjectRef,
+      deploymentClassification,
       connectionMode: 'session_pooler',
       host,
       port,
@@ -357,6 +412,9 @@ export function validateEnvironmentProjectConsistency(env: Record<string, string
         connectionUrl: rawUrl,
         ...(env.SUPABASE_URL !== undefined ? { supabaseUrl: env.SUPABASE_URL } : {}),
         nodeEnv: env.NODE_ENV || 'development',
+        ...(env.VERCEL !== undefined ? { vercelMarker: env.VERCEL } : {}),
+        ...(env.VERCEL_ENV !== undefined ? { vercelEnv: env.VERCEL_ENV } : {}),
+        ...(env.ASSO_DEPLOY_ENV !== undefined ? { deployEnv: env.ASSO_DEPLOY_ENV } : {}),
         devProjectRef,
         allowLocalhost: false,
         ...(knownProdRef !== undefined ? { knownProductionProjectRef: knownProdRef } : {}),
