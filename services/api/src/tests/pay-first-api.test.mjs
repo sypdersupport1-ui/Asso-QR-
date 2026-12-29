@@ -275,6 +275,7 @@ test('Phase 2E.4B Fastify Customer Pay-First & Staff Manager Resolution API Suit
       url: `/customer/v1/orders/${createdOrderId}/payment-intent`,
       headers: {
         'Idempotency-Key': 'IDEM-PI-BAD-METHOD',
+        'x-tracking-token': createdTrackingToken,
       },
       payload: {
         tenant_id: tenantId,
@@ -291,6 +292,7 @@ test('Phase 2E.4B Fastify Customer Pay-First & Staff Manager Resolution API Suit
       url: `/customer/v1/orders/${createdOrderId}/payment-intent`,
       headers: {
         'Idempotency-Key': 'IDEM-PI-001',
+        'x-tracking-token': createdTrackingToken,
       },
       payload: {
         tenant_id: tenantId,
@@ -324,6 +326,7 @@ test('Phase 2E.4B Fastify Customer Pay-First & Staff Manager Resolution API Suit
       url: `/customer/v1/orders/${createdOrderId}/payment-intent`,
       headers: {
         'Idempotency-Key': 'IDEM-PI-001',
+        'x-tracking-token': createdTrackingToken,
       },
       payload: {
         tenant_id: tenantId,
@@ -880,7 +883,9 @@ test('Phase 2E.4B Fastify Customer Pay-First & Staff Manager Resolution API Suit
         items: [{ item_id: item1Id, quantity: 1 }],
       },
     });
-    const order17Id = placeRes.json().id;
+    const order17Body = placeRes.json();
+    const order17Id = order17Body.id;
+    const order17TrackingToken = order17Body.tracking_token;
 
     // First intent call
     const firstRes = await server.inject({
@@ -888,6 +893,7 @@ test('Phase 2E.4B Fastify Customer Pay-First & Staff Manager Resolution API Suit
       url: `/customer/v1/orders/${order17Id}/payment-intent`,
       headers: {
         'Idempotency-Key': 'IDEM-PI-TEST17',
+        'x-tracking-token': order17TrackingToken,
       },
       payload: {
         tenant_id: tenantId,
@@ -904,6 +910,7 @@ test('Phase 2E.4B Fastify Customer Pay-First & Staff Manager Resolution API Suit
       url: `/customer/v1/orders/${order17Id}/payment-intent`,
       headers: {
         'Idempotency-Key': 'IDEM-PI-TEST17',
+        'x-tracking-token': order17TrackingToken,
       },
       payload: {
         tenant_id: tenantId,
@@ -1352,5 +1359,206 @@ test('Phase 2E.4B Fastify Customer Pay-First & Staff Manager Resolution API Suit
     assert.equal(body.outcome, 'refund_already_terminal');
     assert.equal(body.isReplay, true);
     assert.equal(body.status, 'Confirmed');
+  });
+
+  // 25. PO-DIR-CUSTOMER-PAYMENT-INTENT-SECURITY-FIX-01: payment-intent & hold-status security hardening
+  await t.test('25. Payment-intent authorization, zero-mutation on 401, idempotency preservation, and hold-status hardening', async () => {
+    const cryptoMod = await import('node:crypto');
+    const sha256 = (s) => cryptoMod.createHash('sha256').update(s).digest('hex');
+
+    // Create two guest sessions in Tenant A and one in Tenant B
+    const guestTokenOwn = 'gst_pf_sec_own_001';
+    const guestTokenOther = 'gst_pf_sec_other_002';
+    const guestTokenTenantB = 'gst_pf_sec_tenant_b_003';
+    const guestOwnId = cryptoMod.randomUUID();
+    const guestOtherId = cryptoMod.randomUUID();
+    const guestTenantBId = cryptoMod.randomUUID();
+    const tenantBId = cryptoMod.randomUUID();
+    const outletBId = cryptoMod.randomUUID();
+    const contextBId = cryptoMod.randomUUID();
+
+    await fixtures.rawDb.query(`
+      INSERT INTO "tenants" ("id", "name", "slug", "status")
+      VALUES ('${tenantBId}', 'PayFirst Tenant B', 'pf-tenant-b-${tenantBId.slice(0, 8)}', 'Active')
+    `);
+    await fixtures.rawDb.query(`
+      INSERT INTO "outlets" ("id", "tenant_id", "name", "timezone", "currency")
+      VALUES ('${outletBId}', '${tenantBId}', 'PF Outlet B', 'Asia/Kolkata', 'INR')
+    `);
+    await fixtures.rawDb.query(`
+      INSERT INTO "service_contexts" ("id", "tenant_id", "outlet_id", "label", "context_type", "uses_table_session", "is_active")
+      VALUES ('${contextBId}', '${tenantBId}', '${outletBId}', 'Table PF-B1', 'DineIn', true, true)
+    `);
+    await fixtures.rawDb.query(`
+      INSERT INTO "guest_sessions" ("id", "tenant_id", "outlet_id", "context_id", "token_hash", "context_generation", "expires_at", "created_at")
+      VALUES
+        ('${guestOwnId}', '${tenantId}', '${outletId}', '${contextId}', '${sha256(guestTokenOwn)}', 1, NOW() + INTERVAL '2 hours', NOW()),
+        ('${guestOtherId}', '${tenantId}', '${outletId}', '${contextId}', '${sha256(guestTokenOther)}', 1, NOW() + INTERVAL '2 hours', NOW()),
+        ('${guestTenantBId}', '${tenantBId}', '${outletBId}', '${contextBId}', '${sha256(guestTokenTenantB)}', 1, NOW() + INTERVAL '2 hours', NOW())
+    `);
+
+    // Order A bound to guestOwnId
+    const placeResA = await server.inject({
+      method: 'POST',
+      url: '/customer/v1/orders/pay-first',
+      headers: { 'Idempotency-Key': 'IDEM-PF-SEC-ORD-A' },
+      payload: {
+        tenant_id: tenantId,
+        outlet_id: outletId,
+        context_id: contextId,
+        guest_session_id: guestOwnId,
+        items: [{ item_id: item1Id, quantity: 1 }],
+      },
+    });
+    assert.equal(placeResA.statusCode, 201);
+    const ordA = placeResA.json();
+
+    // 1. Missing credentials -> 401
+    const noAuth = await server.inject({
+      method: 'POST',
+      url: `/customer/v1/orders/${ordA.id}/payment-intent`,
+      headers: { 'Idempotency-Key': 'IDEM-PI-SEC-SHARED' },
+      payload: { tenant_id: tenantId, outlet_id: outletId, payment_method: 'UPI' },
+    });
+    assert.equal(noAuth.statusCode, 401);
+
+    // 3. Invalid tracking token -> 401
+    const badTok = await server.inject({
+      method: 'POST',
+      url: `/customer/v1/orders/${ordA.id}/payment-intent`,
+      headers: { 'Idempotency-Key': 'IDEM-PI-SEC-SHARED', 'x-tracking-token': 'wrong-token' },
+      payload: { tenant_id: tenantId, outlet_id: outletId, payment_method: 'UPI' },
+    });
+    assert.equal(badTok.statusCode, 401);
+
+    // 4. Ordinary order UUID supplied as x-tracking-token -> 401
+    const uuidTok = await server.inject({
+      method: 'POST',
+      url: `/customer/v1/orders/${ordA.id}/payment-intent`,
+      headers: { 'Idempotency-Key': 'IDEM-PI-SEC-SHARED', 'x-tracking-token': ordA.id },
+      payload: { tenant_id: tenantId, outlet_id: outletId, payment_method: 'UPI' },
+    });
+    assert.equal(uuidTok.statusCode, 401);
+
+    // 6. Ordinary order UUID supplied as Bearer credential -> 401
+    const uuidBearer = await server.inject({
+      method: 'POST',
+      url: `/customer/v1/orders/${ordA.id}/payment-intent`,
+      headers: { 'Idempotency-Key': 'IDEM-PI-SEC-SHARED', Authorization: `Bearer ${ordA.id}` },
+      payload: { tenant_id: tenantId, outlet_id: outletId, payment_method: 'UPI' },
+    });
+    assert.equal(uuidBearer.statusCode, 401);
+
+    // 8. Different guest-session cookie -> 401
+    const otherCookie = await server.inject({
+      method: 'POST',
+      url: `/customer/v1/orders/${ordA.id}/payment-intent`,
+      headers: { 'Idempotency-Key': 'IDEM-PI-SEC-SHARED', Cookie: `asso_guest_session=${guestTokenOther}` },
+      payload: { tenant_id: tenantId, outlet_id: outletId, payment_method: 'UPI' },
+    });
+    assert.equal(otherCookie.statusCode, 401);
+
+    // 9. Cross-tenant guest-session cookie -> 401/404
+    const crossTenantCookie = await server.inject({
+      method: 'POST',
+      url: `/customer/v1/orders/${ordA.id}/payment-intent`,
+      headers: { 'Idempotency-Key': 'IDEM-PI-SEC-SHARED', Cookie: `asso_guest_session=${guestTokenTenantB}` },
+      payload: { tenant_id: tenantId, outlet_id: outletId, payment_method: 'UPI' },
+    });
+    assert.ok(crossTenantCookie.statusCode === 401 || crossTenantCookie.statusCode === 404);
+
+    // 10. Invalid explicit tracking token + valid guest cookie fails closed -> 401
+    const mixedFailClosed = await server.inject({
+      method: 'POST',
+      url: `/customer/v1/orders/${ordA.id}/payment-intent`,
+      headers: {
+        'Idempotency-Key': 'IDEM-PI-SEC-SHARED',
+        'x-tracking-token': ordA.id,
+        Cookie: `asso_guest_session=${guestTokenOwn}`,
+      },
+      payload: { tenant_id: tenantId, outlet_id: outletId, payment_method: 'UPI' },
+    });
+    assert.equal(mixedFailClosed.statusCode, 401);
+
+    // 11 & 12. Verify ZERO payment intents created and hold_until remains NULL after all unauthorized calls
+    const preIntentCheck = await fixtures.rawDb.query(
+      `SELECT count(*)::int AS cnt FROM "payment_intents" WHERE "order_id" = '${ordA.id}';`,
+    );
+    assert.equal(preIntentCheck.rows[0].cnt, 0);
+    const preHoldCheck = await fixtures.rawDb.query(
+      `SELECT "hold_until" FROM "orders" WHERE "id" = '${ordA.id}';`,
+    );
+    assert.equal(preHoldCheck.rows[0].hold_until, null);
+
+    // 2, 13 & 14. Legitimate customer retry with SAME Idempotency-Key ('IDEM-PI-SEC-SHARED') succeeds -> 200 (was NOT consumed!)
+    const validTrackingRes = await server.inject({
+      method: 'POST',
+      url: `/customer/v1/orders/${ordA.id}/payment-intent`,
+      headers: { 'Idempotency-Key': 'IDEM-PI-SEC-SHARED', 'x-tracking-token': ordA.tracking_token },
+      payload: { tenant_id: tenantId, outlet_id: outletId, payment_method: 'UPI' },
+    });
+    assert.equal(validTrackingRes.statusCode, 200);
+    const replayValidRes = await server.inject({
+      method: 'POST',
+      url: `/customer/v1/orders/${ordA.id}/payment-intent`,
+      headers: { 'Idempotency-Key': 'IDEM-PI-SEC-SHARED', 'x-tracking-token': ordA.tracking_token },
+      payload: { tenant_id: tenantId, outlet_id: outletId, payment_method: 'UPI' },
+    });
+    assert.equal(replayValidRes.statusCode, 200);
+    assert.equal(replayValidRes.json().provider_intent_id, validTrackingRes.json().provider_intent_id);
+
+    // 5. Valid Bearer tracking capability on a fresh order -> 200
+    const placeResB = await server.inject({
+      method: 'POST',
+      url: '/customer/v1/orders/pay-first',
+      headers: { 'Idempotency-Key': 'IDEM-PF-SEC-ORD-B' },
+      payload: { tenant_id: tenantId, outlet_id: outletId, context_id: contextId, guest_session_id: guestOwnId, items: [{ item_id: item1Id, quantity: 1 }] },
+    });
+    const ordB = placeResB.json();
+    const validBearerRes = await server.inject({
+      method: 'POST',
+      url: `/customer/v1/orders/${ordB.id}/payment-intent`,
+      headers: { 'Idempotency-Key': 'IDEM-PI-SEC-BEARER', Authorization: `Bearer ${ordB.tracking_token}` },
+      payload: { tenant_id: tenantId, outlet_id: outletId, payment_method: 'UPI' },
+    });
+    assert.equal(validBearerRes.statusCode, 200);
+
+    // 7. Valid guest-session cookie for its own order -> 200
+    const placeResC = await server.inject({
+      method: 'POST',
+      url: '/customer/v1/orders/pay-first',
+      headers: { 'Idempotency-Key': 'IDEM-PF-SEC-ORD-C' },
+      payload: { tenant_id: tenantId, outlet_id: outletId, context_id: contextId, guest_session_id: guestOwnId, items: [{ item_id: item1Id, quantity: 1 }] },
+    });
+    const ordC = placeResC.json();
+    const validCookieRes = await server.inject({
+      method: 'POST',
+      url: `/customer/v1/orders/${ordC.id}/payment-intent`,
+      headers: { 'Idempotency-Key': 'IDEM-PI-SEC-COOKIE', Cookie: `asso_guest_session=${guestTokenOwn}` },
+      payload: { tenant_id: tenantId, outlet_id: outletId, payment_method: 'UPI' },
+    });
+    assert.equal(validCookieRes.statusCode, 200);
+
+    // Hold-status hardening: ?token= -> 400, ?tracking_token= -> 400, Bearer -> 200 + security headers
+    const holdTokenQuery = await server.inject({
+      method: 'GET',
+      url: `/customer/v1/orders/${ordA.id}/hold-status?tenant_id=${tenantId}&outlet_id=${outletId}&token=${ordA.tracking_token}`,
+    });
+    assert.equal(holdTokenQuery.statusCode, 400);
+
+    const holdTrackingQuery = await server.inject({
+      method: 'GET',
+      url: `/customer/v1/orders/${ordA.id}/hold-status?tenant_id=${tenantId}&outlet_id=${outletId}&tracking_token=${ordA.tracking_token}`,
+    });
+    assert.equal(holdTrackingQuery.statusCode, 400);
+
+    const holdBearerRes = await server.inject({
+      method: 'GET',
+      url: `/customer/v1/orders/${ordA.id}/hold-status?tenant_id=${tenantId}&outlet_id=${outletId}`,
+      headers: { Authorization: `Bearer ${ordA.tracking_token}` },
+    });
+    assert.equal(holdBearerRes.statusCode, 200);
+    assert.match(String(holdBearerRes.headers['cache-control'] || ''), /no-store/);
+    assert.equal(holdBearerRes.headers['referrer-policy'], 'no-referrer');
   });
 });

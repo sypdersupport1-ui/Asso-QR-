@@ -16,6 +16,7 @@ import {
 import {
   recordPaymentOperation,
   listBillPaymentsOperation,
+  getStaffBillReceiptOperation,
   voidPaymentOperation,
   recordRefundOperation,
   resolveExternalReceiptOperation,
@@ -1642,6 +1643,92 @@ export const staffRoutes: FastifyPluginAsync = async (fastify) => {
       return reply.status(200).send({
         bill_summary: formatBillSummaryResponse(result.billSummary),
         payments: result.payments.map(formatPaymentResponse),
+      });
+    },
+  );
+
+  /**
+   * GET /staff/v1/bills/:id/receipt
+   * Returns a read-only itemized Order & Payment Receipt for an outlet bill.
+   * CLASSIFICATION: passive (read-only query).
+   */
+  fastify.get(
+    '/bills/:id/receipt',
+    { config: { activityType: 'passive' } },
+    async (
+      request: FastifyRequest<{
+        Params: { id: string };
+        Querystring: { outlet_id?: string };
+      }>,
+      reply: FastifyReply,
+    ) => {
+      const principal = request.staffPrincipal!;
+      const { id: billId } = request.params;
+      const outletId = request.query.outlet_id;
+
+      if (!outletId) {
+        throw new DomainError('missing_outlet_id', 'outlet_id query parameter is required', 400);
+      }
+
+      const receipt = await fastify.withStaffTenantTransaction(
+        principal,
+        async (tx: any) => {
+          return await getStaffBillReceiptOperation(tx, principal, billId, outletId);
+        },
+        { targetOutletId: outletId },
+      );
+
+      return reply.status(200).send({
+        receipt_type: receipt.receiptType,
+        business_name: receipt.businessName,
+        outlet_name: receipt.outletName,
+        receipt_timestamp: receipt.receiptTimestamp,
+        bill_id: receipt.billId,
+        session_id: receipt.sessionId,
+        order_id: receipt.orderId,
+        daily_order_number: receipt.dailyOrderNumber,
+        destination: {
+          fulfillment_mode: receipt.destination.fulfillmentMode,
+          context_label: receipt.destination.contextLabel,
+          screen_label: receipt.destination.screenLabel,
+          seat_number: receipt.destination.seatNumber,
+        },
+        items: receipt.items.map((item) => ({
+          item_id: item.itemId,
+          item_name: item.itemName,
+          quantity: item.quantity,
+          base_price_paise: item.basePricePaise,
+          modifier_subtotal_paise: item.modifierSubtotalPaise,
+          line_subtotal_paise: item.lineSubtotalPaise,
+          tax_paise: item.taxPaise,
+          notes: item.notes,
+          modifiers: item.modifiers,
+        })),
+        subtotal_paise: receipt.subtotalPaise,
+        tax_paise: receipt.taxPaise,
+        round_off_paise: receipt.roundOffPaise,
+        adjustments: receipt.adjustments.map((adj) => ({
+          id: adj.id,
+          adjustment_type: adj.adjustmentType,
+          amount_paise: adj.amountPaise,
+          reason: adj.reason,
+          created_at: adj.createdAt,
+        })),
+        total_payable_paise: receipt.totalPayablePaise,
+        net_valid_paise: receipt.netValidPaise,
+        remaining_balance_paise: receipt.remainingBalancePaise,
+        derived_status: receipt.derivedStatus,
+        is_closed: receipt.isClosed,
+        closure_kind: receipt.closureKind,
+        closed_at: receipt.closedAt,
+        payments: receipt.payments.map((p) => ({
+          id: p.id,
+          payment_method: p.paymentMethod,
+          amount_paise: p.amountPaise,
+          reference_id: p.referenceId,
+          is_voided: p.isVoided,
+          recorded_at: p.recordedAt,
+        })),
       });
     },
   );

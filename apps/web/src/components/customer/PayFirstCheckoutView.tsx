@@ -133,6 +133,7 @@ export const PayFirstCheckoutView: FC<PayFirstCheckoutProps> = ({
             payment_method: 'UPI',
           },
           idempotencyKey,
+          trackingToken,
         );
         if (isCancelled()) return;
         setIntent(intentRes);

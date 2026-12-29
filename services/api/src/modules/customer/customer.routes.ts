@@ -7,6 +7,7 @@ import {
   createUniversalCinemaSession,
 } from '../../domain/universal-cinema-service.ts';
 import { getPublishedMenuForOutlet } from '../../domain/menu-service.ts';
+import { getCustomerOrderReceiptOperation } from '../../domain/payment-service.ts';
 import { submitCustomerOrder } from '../../domain/order-service.ts';
 import {
   submitPayFirstOrderOperation,
@@ -771,6 +772,31 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
       reply: FastifyReply,
     ) => {
       const { id: orderId } = request.params;
+      const rawQuery = (request.query as Record<string, unknown>) || {};
+      if (rawQuery.tracking_token !== undefined || rawQuery.token !== undefined) {
+        throw new DomainError(
+          'url_token_transport_prohibited',
+          'Tracking token in URL query parameter is prohibited. Pass token in x-tracking-token or Authorization Bearer header.',
+          400,
+        );
+      }
+
+      const authHeader = request.headers.authorization;
+      let trackingToken = request.headers['x-tracking-token'] as string | undefined;
+      if (!trackingToken && authHeader && authHeader.startsWith('Bearer ')) {
+        trackingToken = authHeader.slice(7).trim();
+      }
+      const cookieMatch = request.headers.cookie?.match(/asso_guest_session=([^;]+)/);
+      const guestToken = cookieMatch?.[1] ? decodeURIComponent(cookieMatch[1]).trim() : undefined;
+
+      if (!guestToken && !trackingToken) {
+        throw new DomainError(
+          'invalid_tracking_token',
+          'Authorization required: provide a valid x-tracking-token header, Authorization Bearer token, or guest session cookie.',
+          401,
+        );
+      }
+
       const idempotencyKey = (request.headers['idempotency-key'] ||
         request.headers['x-idempotency-key']) as string | undefined;
 
@@ -792,7 +818,31 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
         );
       }
 
-      const { result, dbNow } = await fastify.withTenantTransaction(tenant_id, async (tx: any) => {
+      const executeAuthorizedPaymentIntent = async (tx: any, sessionGuestId?: string) => {
+        if (!orderId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+          throw new DomainError('invalid_order_id', 'Order ID must be a valid UUID', 400);
+        }
+
+        const authOrderRes: any = await tx.execute(sql`
+          SELECT "id", "tenant_id", "outlet_id", "tracking_token", "guest_session_id"
+          FROM "orders"
+          WHERE "id" = ${orderId}::uuid
+            AND "tenant_id" = ${tenant_id}::uuid
+          LIMIT 1
+        `);
+        const authOrder = (authOrderRes.rows || authOrderRes)[0];
+        if (!authOrder) {
+          throw new DomainError('order_not_found', 'Order not found in this tenant', 404);
+        }
+
+        if (trackingToken) {
+          if (!authOrder.tracking_token || trackingToken !== authOrder.tracking_token) {
+            throw new DomainError('invalid_tracking_token', 'Invalid tracking token for this order', 401);
+          }
+        } else if (!sessionGuestId || authOrder.guest_session_id !== sessionGuestId) {
+          throw new DomainError('invalid_tracking_token', 'Order does not belong to this guest session', 401);
+        }
+
         const intentResult = await initiatePayFirstPaymentIntentOperation(tx, {
           tenantId: tenant_id,
           outletId: outlet_id,
@@ -804,10 +854,21 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
         const nowRes: any = await tx.execute(sql`SELECT clock_timestamp() AS "db_now"`);
         const nowRow = (nowRes.rows || nowRes)[0];
         return { result: intentResult, dbNow: new Date(nowRow.db_now) };
-      });
+      };
+
+      const { result, dbNow } = guestToken
+        ? await withGuestSessionTransaction(fastify.db, guestToken, async (tx, session) =>
+            executeAuthorizedPaymentIntent(tx, session.id),
+          )
+        : await fastify.withTenantTransaction(tenant_id, async (tx: any) =>
+            executeAuthorizedPaymentIntent(tx),
+          );
 
       const holdUntilMs = new Date(result.holdUntil).getTime();
       const remainingSeconds = Math.max(0, Math.floor((holdUntilMs - dbNow.getTime()) / 1000));
+
+      reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      reply.header('Referrer-Policy', 'no-referrer');
 
       return reply.status(200).send({
         payment_intent_id: result.paymentIntentId,
@@ -976,6 +1037,141 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
   );
 
   /**
+   * GET /customer/v1/orders/:id/receipt
+   * Returns a read-only itemized Order & Payment Receipt for an authorized customer order.
+   * Requires either a valid asso_guest_session cookie or a valid x-tracking-token header.
+   * Tracking tokens in URL query parameters are strictly rejected.
+   */
+  fastify.get('/orders/:id/receipt', async (request: FastifyRequest, reply: FastifyReply) => {
+    const { id: orderId } = request.params as { id: string };
+    const query = (request.query as Record<string, unknown>) || {};
+
+    if (query.token !== undefined || query.tracking_token !== undefined) {
+      throw new DomainError(
+        'url_token_transport_forbidden',
+        'Order tracking tokens are not permitted in URL query parameters. Supply tracking token via x-tracking-token header.',
+        400,
+      );
+    }
+
+    const normalizedOrderId = orderId.startsWith('ord-') ? orderId.slice(4) : orderId;
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!uuidRegex.test(normalizedOrderId)) {
+      throw new DomainError(
+        'invalid_order_id_format',
+        'Invalid Order ID format. Expected a valid capability UUID.',
+        400,
+      );
+    }
+
+    const authHeader = request.headers.authorization;
+    let trackingToken = request.headers['x-tracking-token'] as string | undefined;
+    if (!trackingToken && authHeader && authHeader.startsWith('Bearer ')) {
+      trackingToken = authHeader.slice(7).trim();
+    }
+    const cookieMatch = request.headers.cookie?.match(/asso_guest_session=([^;]+)/);
+    const guestToken = cookieMatch?.[1] ? decodeURIComponent(cookieMatch[1]).trim() : undefined;
+
+    if (!guestToken && !trackingToken) {
+      throw new DomainError(
+        'invalid_tracking_token',
+        'Authorization required: provide a valid x-tracking-token header or guest session cookie.',
+        401,
+      );
+    }
+
+    const runReceiptLookup = async (executor: any, sessionGuestId?: string) => {
+      const orderRes: any = await executor.execute(sql`
+        SELECT "id", "tenant_id", "outlet_id", "bill_id", "guest_session_id", "tracking_token"
+        FROM "orders"
+        WHERE "id" = ${normalizedOrderId}::uuid
+        LIMIT 1
+      `);
+      const orderRow = (orderRes.rows || orderRes)[0];
+      if (!orderRow) {
+        throw new DomainError('order_not_found', 'Order not found', 404);
+      }
+
+      if (trackingToken) {
+        if (!orderRow.tracking_token || trackingToken !== orderRow.tracking_token) {
+          throw new DomainError('invalid_tracking_token', 'Invalid tracking token for this order', 401);
+        }
+      } else if (sessionGuestId && orderRow.guest_session_id !== sessionGuestId) {
+        throw new DomainError('invalid_tracking_token', 'Order does not belong to this guest session', 401);
+      }
+
+      return getCustomerOrderReceiptOperation(executor, {
+        tenantId: orderRow.tenant_id,
+        outletId: orderRow.outlet_id,
+        orderId: orderRow.id,
+        billId: orderRow.bill_id ?? null,
+      });
+    };
+
+    const receipt = guestToken
+      ? await withGuestSessionTransaction(fastify.db, guestToken, async (tx, session) =>
+          runReceiptLookup(tx, session.id),
+        )
+      : await runReceiptLookup(fastify.db);
+
+    reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    reply.header('Referrer-Policy', 'no-referrer');
+
+    return reply.status(200).send({
+      receipt_type: receipt.receiptType,
+      business_name: receipt.businessName,
+      outlet_name: receipt.outletName,
+      receipt_timestamp: receipt.receiptTimestamp,
+      bill_id: receipt.billId,
+      session_id: receipt.sessionId,
+      order_id: receipt.orderId,
+      daily_order_number: receipt.dailyOrderNumber,
+      destination: {
+        fulfillment_mode: receipt.destination.fulfillmentMode,
+        context_label: receipt.destination.contextLabel,
+        screen_label: receipt.destination.screenLabel,
+        seat_number: receipt.destination.seatNumber,
+      },
+      items: receipt.items.map((item) => ({
+        item_id: item.itemId,
+        item_name: item.itemName,
+        quantity: item.quantity,
+        base_price_paise: item.basePricePaise,
+        modifier_subtotal_paise: item.modifierSubtotalPaise,
+        line_subtotal_paise: item.lineSubtotalPaise,
+        tax_paise: item.taxPaise,
+        notes: item.notes,
+        modifiers: item.modifiers,
+      })),
+      subtotal_paise: receipt.subtotalPaise,
+      tax_paise: receipt.taxPaise,
+      round_off_paise: receipt.roundOffPaise,
+      adjustments: receipt.adjustments.map((adj) => ({
+        id: adj.id,
+        adjustment_type: adj.adjustmentType,
+        amount_paise: adj.amountPaise,
+        reason: adj.reason,
+        created_at: adj.createdAt,
+      })),
+      total_payable_paise: receipt.totalPayablePaise,
+      net_valid_paise: receipt.netValidPaise,
+      remaining_balance_paise: receipt.remainingBalancePaise,
+      derived_status: receipt.derivedStatus,
+      is_closed: receipt.isClosed,
+      closure_kind: receipt.closureKind,
+      closed_at: receipt.closedAt,
+      payments: receipt.payments.map((p) => ({
+        id: p.id,
+        payment_method: p.paymentMethod,
+        amount_paise: p.amountPaise,
+        reference_id: p.referenceId,
+        is_voided: p.isVoided,
+        recorded_at: p.recordedAt,
+      })),
+    });
+  });
+
+  /**
    * GET /customer/v1/orders/:id
    * Customer order status retrieval and live kitchen tracking.
    * Matches OpenAPI customer-v1.yaml §/customer/v1/orders/{id}.
@@ -998,7 +1194,8 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
       reply: FastifyReply,
     ) => {
       // Security defense: Reject tracking tokens in URL query string to prevent leakage in logs, browser history, and referrers
-      if ((request.query as any)?.tracking_token) {
+      const rawQuery = (request.query as Record<string, unknown>) || {};
+      if (rawQuery.tracking_token !== undefined || rawQuery.token !== undefined) {
         throw new DomainError(
           'url_token_transport_prohibited',
           'Tracking token in URL query parameter is prohibited. Pass token in x-tracking-token or Authorization Bearer header.',
@@ -1034,10 +1231,18 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
         trackingToken = authHeader.slice(7).trim();
       }
 
-      const guestToken = extractGuestSessionToken(request);
-      const queryTenantId = (request.query as any)?.tenant_id as string | undefined;
+      const cookieMatch = request.headers.cookie?.match(/asso_guest_session=([^;]+)/);
+      const guestToken = cookieMatch?.[1] ? decodeURIComponent(cookieMatch[1]).trim() : undefined;
 
-      const runOrderLookup = async (executor: any) => {
+      if (!guestToken && !trackingToken) {
+        throw new DomainError(
+          'invalid_tracking_token',
+          'Authorization required: provide a valid x-tracking-token header, Authorization Bearer token, or guest session cookie.',
+          401,
+        );
+      }
+
+      const runOrderLookup = async (executor: any, sessionGuestId?: string) => {
         const cinemaColRes: any = await executor.execute(sql`
           SELECT COUNT(*)::int AS cnt
           FROM pg_attribute
@@ -1091,14 +1296,13 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
 
         const order = orderRows[0];
 
-        // Optional tracking token header validation (if explicitly provided)
-        if (
-          trackingToken &&
-          trackingToken !== order.tracking_token &&
-          trackingToken !== order.id &&
-          trackingToken !== orderId
-        ) {
-          throw new DomainError('invalid_tracking_token', 'Invalid tracking token for this order', 401);
+        // Capability / guest-session ownership check: never accept ordinary order UUID as tracking credential
+        if (trackingToken) {
+          if (!order.tracking_token || trackingToken !== order.tracking_token) {
+            throw new DomainError('invalid_tracking_token', 'Invalid tracking token for this order', 401);
+          }
+        } else if (!sessionGuestId || order.guest_session_id !== sessionGuestId) {
+          throw new DomainError('invalid_tracking_token', 'Order does not belong to this guest session', 401);
         }
 
         // Query snapshot order lines (include modifier snapshot columns when Migration 0030 exists)
@@ -1164,10 +1368,13 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
       };
 
       const { order, lineRows, kitchenHandoverCompleted } = guestToken
-        ? await withGuestSessionTransaction(fastify.db, guestToken, async (tx) => await runOrderLookup(tx))
-        : queryTenantId
-          ? await fastify.withTenantTransaction(queryTenantId, async (tx: any) => await runOrderLookup(tx))
-          : await runOrderLookup(fastify.db);
+        ? await withGuestSessionTransaction(fastify.db, guestToken, async (tx, session) =>
+            await runOrderLookup(tx, session.id),
+          )
+        : await runOrderLookup(fastify.db);
+
+      reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      reply.header('Referrer-Policy', 'no-referrer');
 
       return reply.status(200).send({
         order: {
@@ -1211,7 +1418,6 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
           fulfillment_mode: order.fulfillment_mode ?? null,
           kitchen_handover_completed: kitchenHandoverCompleted,
           delivered_at: order.delivered_at ? new Date(order.delivered_at).toISOString() : null,
-          tracking_token: order.tracking_token,
           created_at: new Date(order.created_at).toISOString(),
         },
       });
@@ -1243,7 +1449,8 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       // Security defense: Reject tracking tokens in URL query string to prevent leakage in logs, browser history, and referrers
-      if ((request.query as any)?.tracking_token) {
+      const rawHoldQuery = (request.query as Record<string, unknown>) || {};
+      if (rawHoldQuery.tracking_token !== undefined || rawHoldQuery.token !== undefined) {
         throw new DomainError(
           'url_token_transport_prohibited',
           'Tracking token in URL query parameter is prohibited to prevent credential leakage in access logs and referrer headers. Pass token in x-tracking-token or Authorization Bearer header.',
@@ -1312,6 +1519,9 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
       const isHoldActive = Boolean(statusRes.hold_until && remainingSeconds > 0 && isAwaitingPayment);
       // DEC-063: Expiry is suspended when partial payment triggers manager resolution
       const isExpired = !needsManagerResolution && remainingSeconds === 0 && isAwaitingPayment;
+
+      reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      reply.header('Referrer-Policy', 'no-referrer');
 
       return reply.status(200).send({
         order_id: statusRes.id,

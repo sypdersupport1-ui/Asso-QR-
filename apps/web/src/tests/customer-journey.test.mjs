@@ -500,6 +500,8 @@ test('Phase 3 Customer Frontend Integration & Contract Suite', async (t) => {
     const holdCallIdx = checkoutSrc.indexOf('apiClient.getHoldStatus(');
     const intentCallIdx = checkoutSrc.indexOf('apiClient.getPaymentIntent(');
     assert.ok(holdCallIdx > 0 && intentCallIdx > holdCallIdx, 'Must fetch hold status before payment intent');
+    const intentCallSlice = checkoutSrc.slice(intentCallIdx, intentCallIdx + 260);
+    assert.match(intentCallSlice, /idempotencyKey,\s*trackingToken\s*,?/, 'Must pass trackingToken to getPaymentIntent for cookie-absent fallback');
     assert.ok(checkoutSrc.includes('data-testid="checkout-order-total"'));
     assert.ok(checkoutSrc.includes('data-testid="checkout-amount-received"'));
     assert.ok(checkoutSrc.includes('data-testid="checkout-timer-paused"'));

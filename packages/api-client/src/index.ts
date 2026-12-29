@@ -380,7 +380,7 @@ export interface CustomerOrderResponse {
   fulfillment_mode?: string | null;
   kitchen_handover_completed?: boolean;
   delivered_at?: string | null;
-  tracking_token: string;
+  tracking_token?: string;
   items: Array<{
     item_id: string;
     item_name: string;
@@ -582,6 +582,74 @@ export interface StaffBillPaymentRecord {
   createdAt: string;
   voidedAt?: string | null;
   voidReason?: string | null;
+}
+
+export interface BillReceiptItem {
+  item_id: string;
+  item_name: string;
+  quantity: number;
+  base_price_paise: number;
+  modifier_subtotal_paise: number;
+  line_subtotal_paise: number;
+  tax_paise: number;
+  notes: string | null;
+  modifiers: Array<{
+    group_id?: string;
+    group_name?: string;
+    options?: Array<{
+      option_id?: string;
+      name: string;
+      price_delta_paise?: number;
+      quantity?: number;
+    }>;
+  }> | null;
+}
+
+export interface BillReceiptAdjustment {
+  id: string;
+  adjustment_type: string;
+  amount_paise: number;
+  reason: string | null;
+  created_at: string;
+}
+
+export interface BillReceiptPayment {
+  id: string;
+  payment_method: string;
+  amount_paise: number;
+  reference_id: string | null;
+  is_voided: boolean;
+  recorded_at: string;
+}
+
+export interface BillReceiptResponse {
+  receipt_type: 'ORDER_PAYMENT_RECEIPT';
+  business_name: string;
+  outlet_name: string;
+  receipt_timestamp: string;
+  bill_id: string | null;
+  session_id: string | null;
+  order_id: string | null;
+  daily_order_number: string | null;
+  destination: {
+    fulfillment_mode: string | null;
+    context_label: string | null;
+    screen_label: string | null;
+    seat_number: string | null;
+  };
+  items: BillReceiptItem[];
+  subtotal_paise: number;
+  tax_paise: number;
+  round_off_paise: number;
+  adjustments: BillReceiptAdjustment[];
+  total_payable_paise: number;
+  net_valid_paise: number;
+  remaining_balance_paise: number;
+  derived_status: 'ZeroDue' | 'Unpaid' | 'PartiallyPaid' | 'Paid' | 'CreditDue' | string;
+  is_closed: boolean;
+  closure_kind: string | null;
+  closed_at: string | null;
+  payments: BillReceiptPayment[];
 }
 
 export interface StaffBillSummary {
@@ -2999,6 +3067,49 @@ export class ApiClient {
       voidedAt: raw?.voided_at ?? raw?.voidedAt ?? null,
       voidReason: raw?.void_reason ?? raw?.voidReason ?? null,
     };
+  }
+
+  async getStaffBillReceipt(
+    billId: string,
+    outletId: string,
+    staffSessionToken?: string,
+  ): Promise<BillReceiptResponse> {
+    const headers: Record<string, string> = {};
+    if (staffSessionToken) {
+      headers.Authorization = `Bearer ${staffSessionToken}`;
+    }
+    const url = new URL(`${this.baseUrl}/staff/v1/bills/${encodeURIComponent(billId)}/receipt`);
+    url.searchParams.set('outlet_id', outletId);
+    const res = await this.staffFetch(url.toString(), {
+      method: 'GET',
+      headers,
+    });
+    if (!res.ok) {
+      await this.handleApiError(res, 'Failed to fetch bill receipt');
+    }
+    return res.json();
+  }
+
+  async getCustomerOrderReceipt(
+    orderId: string,
+    trackingToken?: string,
+  ): Promise<BillReceiptResponse> {
+    const headers: Record<string, string> = {};
+    if (trackingToken) {
+      headers['x-tracking-token'] = trackingToken;
+    }
+    const res = await fetch(
+      `${this.baseUrl}/customer/v1/orders/${encodeURIComponent(orderId)}/receipt`,
+      {
+        method: 'GET',
+        credentials: 'include',
+        headers,
+      },
+    );
+    if (!res.ok) {
+      await this.handleApiError(res, 'Failed to fetch order receipt');
+    }
+    return res.json();
   }
 
   async listBillPayments(

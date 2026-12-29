@@ -30,6 +30,7 @@ import {
   simulateMockOrderStatus,
   type MockOrderTargetStatus,
 } from '../../lib/mock-dev-controls';
+import { ReceiptPrintModal } from '../shared/ReceiptPrintModal';
 
 export interface OrderStatusTrackerProps {
   orderId: string;
@@ -106,6 +107,7 @@ export const OrderStatusTracker: FC<OrderStatusTrackerProps> = ({ orderId }) => 
   const [manualCode, setManualCode] = useState<string>('');
   const [verifyingManualCode, setVerifyingManualCode] = useState<boolean>(false);
   const [manualCodeError, setManualCodeError] = useState<string | null>(null);
+  const [showReceiptModal, setShowReceiptModal] = useState<boolean>(false);
 
   const mockMode = isLocalMockMode();
 
@@ -121,13 +123,13 @@ export const OrderStatusTracker: FC<OrderStatusTrackerProps> = ({ orderId }) => 
       setMissingTrackingCode(false);
       setLastUpdated(new Date().toLocaleTimeString());
 
-      // If tracking context wasn't saved yet, persist only verified API identifiers
+      // If tracking context wasn't saved yet (cookie-backed recovery), persist verified order identifiers without expecting tracking_token
       if (!storedTracking) {
         saveRecentOrder({
           orderId: snapshot.id,
           tenantId: snapshot.tenant_id ?? '',
           outletId: snapshot.outlet_id ?? '',
-          trackingToken: snapshot.tracking_token,
+          trackingToken: trackingToken ?? '',
           qrToken: loadLastQrToken() ?? undefined,
           dailyOrderNumber: snapshot.daily_order_number,
           createdAt: snapshot.created_at,
@@ -140,7 +142,12 @@ export const OrderStatusTracker: FC<OrderStatusTrackerProps> = ({ orderId }) => 
       return snapshot;
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Unable to fetch order status.';
-      if (msg.includes('401') || msg.includes('tracking_token') || msg.includes('missing_tracking_token')) {
+      if (
+        msg.includes('401') ||
+        msg.includes('tracking_token') ||
+        msg.includes('missing_tracking_token') ||
+        /tracking token|authorization required|invalid_tracking_token/i.test(msg)
+      ) {
         setMissingTrackingCode(true);
         setPollingActive(false);
       } else {
@@ -858,26 +865,59 @@ export const OrderStatusTracker: FC<OrderStatusTrackerProps> = ({ orderId }) => 
         </div>
       </div>
 
-      {/* Bottom Action */}
-      <button
-        type="button"
-        onClick={() => {
-          handleBackToMenu();
-        }}
-        style={{
-          width: '100%',
-          padding: '14px 18px',
-          borderRadius: '14px',
-          border: '1px solid #CBD5E1',
-          backgroundColor: '#FFFFFF',
-          color: '#0F172A',
-          fontSize: '15px',
-          fontWeight: 700,
-          cursor: 'pointer',
-        }}
-      >
-        ← Back to Menu / Order More
-      </button>
+      {/* Bottom Actions */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+        {order.status !== 'Rejected' && order.status !== 'Expired' && (
+          <button
+            type="button"
+            data-testid="customer-view-receipt-btn"
+            onClick={() => setShowReceiptModal(true)}
+            style={{
+              width: '100%',
+              padding: '14px 18px',
+              borderRadius: '14px',
+              border: 'none',
+              backgroundColor: '#0F172A',
+              color: '#FFFFFF',
+              fontSize: '15px',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            View / Print Order &amp; Payment Receipt
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => {
+            handleBackToMenu();
+          }}
+          style={{
+            width: '100%',
+            padding: '14px 18px',
+            borderRadius: '14px',
+            border: '1px solid #CBD5E1',
+            backgroundColor: '#FFFFFF',
+            color: '#0F172A',
+            fontSize: '15px',
+            fontWeight: 700,
+            cursor: 'pointer',
+          }}
+        >
+          ← Back to Menu / Order More
+        </button>
+      </div>
+
+      {showReceiptModal && (
+        <ReceiptPrintModal
+          apiClient={apiClient}
+          mode="customer"
+          orderId={order.id}
+          {...(storedTracking?.trackingToken ? { trackingToken: storedTracking.trackingToken } : {})}
+          onClose={() => setShowReceiptModal(false)}
+        />
+      )}
     </div>
   );
 };

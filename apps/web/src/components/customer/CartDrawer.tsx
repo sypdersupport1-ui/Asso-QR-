@@ -99,7 +99,7 @@ export const CartDrawer: FC<CartDrawerProps> = ({ open, onClose, qrToken, onEdit
           orderId: orderResponse.id,
           tenantId: business.id,
           outletId: outlet.id,
-          trackingToken: orderResponse.tracking_token,
+          trackingToken: orderResponse.tracking_token ?? '',
           qrToken,
           businessName: business.name,
           outletName: outlet.name,

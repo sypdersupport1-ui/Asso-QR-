@@ -165,10 +165,27 @@ test('Task 1.5 — Fastify Customer API & SP-11 Guest Session Lifecycle Suite', 
     assert.equal(body.error.code, 'url_token_transport_prohibited');
   });
 
-  await t.test('1.4 GET /customer/v1/orders/:id with unknown UUID returns 404', async () => {
+  await t.test('1.3b GET /customer/v1/orders/:id rejects ?token= query parameter with 400', async () => {
+    const res = await server.inject({
+      method: 'GET',
+      url: `/customer/v1/orders/${crypto.randomUUID()}?token=leak_token`,
+    });
+    assert.equal(res.statusCode, 400);
+    const body = JSON.parse(res.body);
+    assert.equal(body.error.code, 'url_token_transport_prohibited');
+  });
+
+  await t.test('1.4 GET /customer/v1/orders/:id without credentials returns 401; with token for unknown UUID returns 404', async () => {
+    const unauthRes = await server.inject({
+      method: 'GET',
+      url: `/customer/v1/orders/${crypto.randomUUID()}`,
+    });
+    assert.equal(unauthRes.statusCode, 401);
+
     const res = await server.inject({
       method: 'GET',
       url: `/customer/v1/orders/${crypto.randomUUID()}`,
+      headers: { 'x-tracking-token': 'trk_unknown_order_token' },
     });
     assert.equal(res.statusCode, 404);
     const body = JSON.parse(res.body);
@@ -179,7 +196,7 @@ test('Task 1.5 — Fastify Customer API & SP-11 Guest Session Lifecycle Suite', 
   let seededOrderId;
   let seededTrackingToken;
 
-  await t.test('1.5 Seed pending order and verify live tracking snapshot', async () => {
+  await t.test('1.5 Seed pending order, reject unauthenticated UUID lookup (401), and verify live tracking with x-tracking-token', async () => {
     await drizzleDb.transaction(async (tx) => {
       await tx.execute(sql`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`);
       const submitted = await submitCustomerOrder(tx, {
@@ -197,15 +214,27 @@ test('Task 1.5 — Fastify Customer API & SP-11 Guest Session Lifecycle Suite', 
     assert.ok(seededOrderId);
     assert.ok(seededTrackingToken);
 
-    // Track without header (unguessable UUID capability alone)
-    const res = await server.inject({
+    // Unauthenticated lookup by UUID alone must fail closed with 401
+    const unauthRes = await server.inject({
       method: 'GET',
       url: `/customer/v1/orders/${seededOrderId}`,
     });
+    assert.equal(unauthRes.statusCode, 401);
+
+    // Track with valid x-tracking-token header
+    const res = await server.inject({
+      method: 'GET',
+      url: `/customer/v1/orders/${seededOrderId}`,
+      headers: { 'x-tracking-token': seededTrackingToken },
+    });
     assert.equal(res.statusCode, 200);
+    assert.match(String(res.headers['cache-control'] || ''), /no-store/);
+    assert.equal(res.headers['referrer-policy'], 'no-referrer');
     const body = JSON.parse(res.body);
     assert.ok(body.order);
     assert.equal(body.order.id, seededOrderId);
+    assert.equal(body.order.tracking_token, undefined);
+    assert.equal(body.order.guest_session_id, undefined);
     assert.equal(body.order.status, 'AwaitingStaffAcceptance');
     assert.equal(body.order.daily_order_number, null);
     assert.equal(body.order.subtotal_paise, 56000); // 2 * 28000
@@ -220,30 +249,33 @@ test('Task 1.5 — Fastify Customer API & SP-11 Guest Session Lifecycle Suite', 
     assert.equal(body.order.items[0].line_subtotal_paise, 56000);
   });
 
-  await t.test('1.6 GET /customer/v1/orders/:id accepts ord-UUID capability token', async () => {
+  await t.test('1.6 GET /customer/v1/orders/:id accepts ord-UUID with valid x-tracking-token', async () => {
     const res = await server.inject({
       method: 'GET',
       url: `/customer/v1/orders/ord-${seededOrderId}`,
+      headers: { 'x-tracking-token': seededTrackingToken },
     });
     assert.equal(res.statusCode, 200);
     const body = JSON.parse(res.body);
     assert.equal(body.order.id, seededOrderId);
+    assert.equal(body.order.tracking_token, undefined);
   });
 
-  await t.test('1.7 GET /customer/v1/orders/:id accepts matching x-tracking-token header', async () => {
+  await t.test('1.7 GET /customer/v1/orders/:id accepts valid Authorization Bearer tracking capability', async () => {
     const res = await server.inject({
       method: 'GET',
       url: `/customer/v1/orders/${seededOrderId}`,
       headers: {
-        'x-tracking-token': seededTrackingToken,
+        Authorization: `Bearer ${seededTrackingToken}`,
       },
     });
     assert.equal(res.statusCode, 200);
     const body = JSON.parse(res.body);
-    assert.equal(body.order.tracking_token, seededTrackingToken);
+    assert.equal(body.order.id, seededOrderId);
+    assert.equal(body.order.tracking_token, undefined);
   });
 
-  await t.test('1.8 GET /customer/v1/orders/:id rejects mismatched x-tracking-token header with 401', async () => {
+  await t.test('1.8 GET /customer/v1/orders/:id rejects mismatched token and order UUID credentials with 401', async () => {
     const res = await server.inject({
       method: 'GET',
       url: `/customer/v1/orders/${seededOrderId}`,
@@ -254,6 +286,20 @@ test('Task 1.5 — Fastify Customer API & SP-11 Guest Session Lifecycle Suite', 
     assert.equal(res.statusCode, 401);
     const body = JSON.parse(res.body);
     assert.equal(body.error.code, 'invalid_tracking_token');
+
+    const uuidHeaderRes = await server.inject({
+      method: 'GET',
+      url: `/customer/v1/orders/${seededOrderId}`,
+      headers: { 'x-tracking-token': seededOrderId },
+    });
+    assert.equal(uuidHeaderRes.statusCode, 401);
+
+    const uuidBearerRes = await server.inject({
+      method: 'GET',
+      url: `/customer/v1/orders/${seededOrderId}`,
+      headers: { Authorization: `Bearer ${seededOrderId}` },
+    });
+    assert.equal(uuidBearerRes.statusCode, 401);
   });
 
   // ── Section 2: Guest Session Transaction Utilities ────────────────────────
@@ -654,6 +700,71 @@ test('Task 1.5 — Fastify Customer API & SP-11 Guest Session Lifecycle Suite', 
       assert.equal(trackBody.order.total_paise, 84000);
       assert.equal(trackBody.order.items[0].quantity, 3);
       assert.equal(trackBody.order.items[0].name, 'Crispy Paneer Bites');
+      assert.equal(trackBody.order.tracking_token, undefined);
+
+      // Step D2: Valid asso_guest_session cookie for its own order -> 200; other guest -> 401; cross-tenant -> denied; invalid explicit token + valid cookie -> 401
+      const cookieTrackRes = await server.inject({
+        method: 'GET',
+        url: `/customer/v1/orders/${orderBody.id}`,
+        headers: { cookie: `asso_guest_session=${issuedGuestToken}` },
+      });
+      assert.equal(cookieTrackRes.statusCode, 200);
+      assert.equal(JSON.parse(cookieTrackRes.body).order.tracking_token, undefined);
+
+      const otherGuest = await createGuestSessionTransaction(drizzleDb, {
+        tenantId,
+        outletId,
+        contextId,
+        contextGeneration: 1,
+      });
+      const otherCookieTrackRes = await server.inject({
+        method: 'GET',
+        url: `/customer/v1/orders/${orderBody.id}`,
+        headers: { cookie: `asso_guest_session=${otherGuest.rawToken}` },
+      });
+      assert.equal(otherCookieTrackRes.statusCode, 401);
+
+      const failClosedMixedRes = await server.inject({
+        method: 'GET',
+        url: `/customer/v1/orders/${orderBody.id}`,
+        headers: {
+          cookie: `asso_guest_session=${issuedGuestToken}`,
+          'x-tracking-token': orderBody.id,
+        },
+      });
+      assert.equal(failClosedMixedRes.statusCode, 401);
+
+      // Step D3: Cross-tenant guest-session isolation on GET /customer/v1/orders/:id
+      const tenantBId = crypto.randomUUID();
+      const outletBId = crypto.randomUUID();
+      const contextBId = crypto.randomUUID();
+      await drizzleDb.transaction(async (tx) => {
+        await tx.execute(sql`
+          INSERT INTO "tenants" ("id", "name", "slug", "status")
+          VALUES (${tenantBId}::uuid, 'Cross Tenant B', ${`cross-tenant-b-${tenantBId.slice(0, 8)}`}, 'Active')
+        `);
+        await tx.execute(sql`SELECT set_config('app.current_tenant_id', ${tenantBId}, true)`);
+        await tx.execute(sql`
+          INSERT INTO "outlets" ("id", "tenant_id", "name", "timezone", "currency")
+          VALUES (${outletBId}::uuid, ${tenantBId}::uuid, 'Outlet B', 'Asia/Kolkata', 'INR')
+        `);
+        await tx.execute(sql`
+          INSERT INTO "service_contexts" ("id", "tenant_id", "outlet_id", "label", "context_type", "uses_table_session", "is_active")
+          VALUES (${contextBId}::uuid, ${tenantBId}::uuid, ${outletBId}::uuid, 'Table B1', 'DineIn', true, true)
+        `);
+      });
+      const tenantBGuest = await createGuestSessionTransaction(drizzleDb, {
+        tenantId: tenantBId,
+        outletId: outletBId,
+        contextId: contextBId,
+        contextGeneration: 1,
+      });
+      const crossTenantRes = await server.inject({
+        method: 'GET',
+        url: `/customer/v1/orders/${orderBody.id}`,
+        headers: { cookie: `asso_guest_session=${tenantBGuest.rawToken}` },
+      });
+      assert.ok(crossTenantRes.statusCode === 401 || crossTenantRes.statusCode === 404);
 
       // Step E: Cookie Clearing on Invalid/Revoked Guest Session
       const invalidMenuRes = await server.inject({

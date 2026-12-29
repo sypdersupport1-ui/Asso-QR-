@@ -9,6 +9,7 @@ import type {
   StaffPaymentMethod,
 } from '@asso/api-client';
 import { formatPaiseINR } from '../../lib/customer-money';
+import { ReceiptPrintModal } from '../shared/ReceiptPrintModal';
 
 export interface StaffBillSettlementModalProps {
   apiClient: ApiClient;
@@ -60,6 +61,7 @@ export const StaffBillSettlementModal: FC<StaffBillSettlementModalProps> = ({
     closedSessionId: string | null;
     turnedOverAt: string;
   } | null>(null);
+  const [showReceiptModal, setShowReceiptModal] = useState<boolean>(false);
 
   const loadBillDetails = useCallback(async () => {
     if (!billId) {
@@ -300,21 +302,42 @@ export const StaffBillSettlementModal: FC<StaffBillSettlementModalProps> = ({
               {order.serviceContext.label} ({order.serviceContext.type})
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={submitting}
-            style={{
-              border: '1px solid #CBD5E1',
-              backgroundColor: '#FFFFFF',
-              borderRadius: '6px',
-              padding: '6px 10px',
-              fontSize: '12px',
-              cursor: 'pointer',
-            }}
-          >
-            Close
-          </button>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            {billId && (
+              <button
+                type="button"
+                data-testid="staff-view-receipt-btn"
+                onClick={() => setShowReceiptModal(true)}
+                style={{
+                  border: '1px solid #0F172A',
+                  backgroundColor: '#0F172A',
+                  color: '#FFFFFF',
+                  borderRadius: '6px',
+                  padding: '6px 10px',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                View / Print Receipt
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={submitting}
+              style={{
+                border: '1px solid #CBD5E1',
+                backgroundColor: '#FFFFFF',
+                borderRadius: '6px',
+                padding: '6px 10px',
+                fontSize: '12px',
+                cursor: 'pointer',
+              }}
+            >
+              Close
+            </button>
+          </div>
         </div>
 
         {errorMsg && (
@@ -857,6 +880,17 @@ export const StaffBillSettlementModal: FC<StaffBillSettlementModalProps> = ({
           </>
         )}
       </div>
+
+      {showReceiptModal && billId && (
+        <ReceiptPrintModal
+          apiClient={apiClient}
+          mode="staff"
+          billId={billId}
+          outletId={outletId}
+          staffSessionToken={staffSessionToken}
+          onClose={() => setShowReceiptModal(false)}
+        />
+      )}
     </div>
   );
 };

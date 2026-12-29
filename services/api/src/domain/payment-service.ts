@@ -55,6 +55,65 @@ export function normalizePaymentReference(ref: string): string {
  * - N = T and T > 0 => 'Paid'
  * - N > T           => 'CreditDue'
  */
+export interface BillReceiptItemView {
+  itemId: string;
+  itemName: string;
+  quantity: number;
+  basePricePaise: number;
+  modifierSubtotalPaise: number;
+  lineSubtotalPaise: number;
+  taxPaise: number;
+  notes: string | null;
+  modifiers: unknown;
+}
+
+export interface BillReceiptAdjustmentView {
+  id: string;
+  adjustmentType: string;
+  amountPaise: number;
+  reason: string | null;
+  createdAt: string;
+}
+
+export interface BillReceiptPaymentView {
+  id: string;
+  paymentMethod: PaymentMethod;
+  amountPaise: number;
+  referenceId: string | null;
+  isVoided: boolean;
+  recordedAt: string;
+}
+
+export interface BillReceiptView {
+  receiptType: 'ORDER_PAYMENT_RECEIPT';
+  businessName: string;
+  outletName: string;
+  receiptTimestamp: string;
+  billId: string | null;
+  sessionId: string | null;
+  orderId: string | null;
+  dailyOrderNumber: string | null;
+  destination: {
+    fulfillmentMode: string | null;
+    contextLabel: string | null;
+    screenLabel: string | null;
+    seatNumber: string | null;
+  };
+  items: BillReceiptItemView[];
+  subtotalPaise: number;
+  taxPaise: number;
+  roundOffPaise: number;
+  adjustments: BillReceiptAdjustmentView[];
+  totalPayablePaise: number;
+  netValidPaise: number;
+  remainingBalancePaise: number;
+  derivedStatus: BillPaymentStatus;
+  isClosed: boolean;
+  closureKind: string | null;
+  closedAt: string | null;
+  payments: BillReceiptPaymentView[];
+}
+
 export function deriveBillPaymentStatus(
   totalPayablePaise: number,
   netValidPaise: number,
@@ -517,6 +576,346 @@ export async function listBillPaymentsOperation(
   return {
     billSummary,
     payments,
+  };
+}
+
+function formatDailyOrderNumber(num: unknown): string | null {
+  if (num === null || num === undefined) return null;
+  return `#${String(num).padStart(3, '0')}`;
+}
+
+async function fetchReceiptOrderLines(
+  tx: any,
+  orderIds: string[],
+): Promise<BillReceiptItemView[]> {
+  if (orderIds.length === 0) return [];
+
+  const modColRes: any = await tx.execute(sql`
+    SELECT COUNT(*)::int AS cnt
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND table_name = 'order_lines'
+      AND column_name IN ('modifier_subtotal_paise', 'modifier_selection_snapshot')
+  `);
+  const hasModCols = Number(((modColRes.rows || modColRes)[0]?.cnt) ?? 0) === 2;
+
+  const items: BillReceiptItemView[] = [];
+  for (const oid of orderIds) {
+    const linesRes: any = hasModCols
+      ? await tx.execute(sql`
+          SELECT
+            ol."menu_item_id" AS "item_id",
+            ol."snapshot_item_name" AS "name",
+            ol."snapshot_base_price_paise" AS "base_price_paise",
+            ol."quantity",
+            ol."modifier_subtotal_paise",
+            ol."line_subtotal_paise",
+            ol."tax_paise",
+            ol."notes",
+            ol."modifier_selection_snapshot"
+          FROM "order_lines" ol
+          WHERE ol."order_id" = ${oid}::uuid
+          ORDER BY ol."created_at" ASC
+        `)
+      : await tx.execute(sql`
+          SELECT
+            ol."menu_item_id" AS "item_id",
+            ol."snapshot_item_name" AS "name",
+            ol."snapshot_base_price_paise" AS "base_price_paise",
+            ol."quantity",
+            ol."line_subtotal_paise",
+            ol."tax_paise",
+            ol."notes"
+          FROM "order_lines" ol
+          WHERE ol."order_id" = ${oid}::uuid
+          ORDER BY ol."created_at" ASC
+        `);
+
+    for (const l of linesRes.rows || linesRes) {
+      let modifiers: unknown = null;
+      if (l.modifier_selection_snapshot !== undefined && l.modifier_selection_snapshot !== null) {
+        if (typeof l.modifier_selection_snapshot === 'string') {
+          try {
+            modifiers = JSON.parse(l.modifier_selection_snapshot);
+          } catch {
+            modifiers = null;
+          }
+        } else {
+          modifiers = l.modifier_selection_snapshot;
+        }
+      }
+      items.push({
+        itemId: l.item_id,
+        itemName: l.name,
+        quantity: Number(l.quantity),
+        basePricePaise: Number(l.base_price_paise || 0),
+        modifierSubtotalPaise: Number(l.modifier_subtotal_paise ?? 0),
+        lineSubtotalPaise: Number(l.line_subtotal_paise || 0),
+        taxPaise: Number(l.tax_paise || 0),
+        notes: l.notes ?? null,
+        modifiers,
+      });
+    }
+  }
+  return items;
+}
+
+async function buildBillReceiptProjection(
+  tx: any,
+  tenantId: string,
+  outletId: string,
+  billId: string,
+  preferredOrderId?: string,
+): Promise<BillReceiptView> {
+  const billSummary = await calculateBillFinancialSummary(tx, tenantId, outletId, billId);
+
+  const metaRes: any = await tx.execute(sql`
+    SELECT
+      b."session_id",
+      b."round_off_paise",
+      b."closed_at",
+      t."name" AS "business_name",
+      o."name" AS "outlet_name"
+    FROM "bills" b
+    JOIN "tenants" t ON t."id" = b."tenant_id"
+    JOIN "outlets" o ON o."id" = b."outlet_id" AND o."tenant_id" = b."tenant_id"
+    WHERE b."tenant_id" = ${tenantId}::uuid
+      AND b."outlet_id" = ${outletId}::uuid
+      AND b."id" = ${billId}::uuid
+    LIMIT 1
+  `);
+  const meta = (metaRes.rows || metaRes)[0];
+
+  const cinemaColRes: any = await tx.execute(sql`
+    SELECT COUNT(*)::int AS cnt
+    FROM pg_attribute
+    WHERE attrelid = 'orders'::regclass
+      AND attname IN ('screen_id', 'screen_label', 'seat_number', 'fulfillment_mode')
+      AND NOT attisdropped
+  `);
+  const hasCinemaCols = Number(((cinemaColRes.rows || cinemaColRes)[0]?.cnt) ?? 0) === 4;
+
+  const ordersRes: any = await tx.execute(sql`
+    SELECT
+      ord."id",
+      ord."daily_order_number",
+      ${hasCinemaCols ? sql`ord."screen_label", ord."seat_number", ord."fulfillment_mode",` : sql``}
+      sc."label" AS "context_label",
+      sc."context_type" AS "context_type"
+    FROM "orders" ord
+    LEFT JOIN "service_contexts" sc
+      ON sc."id" = ord."context_id"
+     AND sc."tenant_id" = ord."tenant_id"
+     AND sc."outlet_id" = ord."outlet_id"
+    WHERE ord."tenant_id" = ${tenantId}::uuid
+      AND ord."outlet_id" = ${outletId}::uuid
+      AND ord."bill_id" = ${billId}::uuid
+    ORDER BY ord."created_at" ASC
+  `);
+  const orderRows = ordersRes.rows || ordersRes;
+  const primaryOrder =
+    (preferredOrderId ? orderRows.find((r: any) => r.id === preferredOrderId) : null) ||
+    orderRows[0] ||
+    null;
+
+  const items = await fetchReceiptOrderLines(
+    tx,
+    orderRows.map((r: any) => r.id),
+  );
+
+  let adjustments: BillReceiptAdjustmentView[] = [];
+  const adjRegRes: any = await tx.execute(sql`SELECT to_regclass('public.bill_adjustments') AS tbl`);
+  if ((adjRegRes.rows || adjRegRes)[0]?.tbl) {
+    const adjRes: any = await tx.execute(sql`
+      SELECT "id", "adjustment_type", "amount_paise", "reason", "created_at"
+      FROM "bill_adjustments"
+      WHERE "tenant_id" = ${tenantId}::uuid
+        AND "outlet_id" = ${outletId}::uuid
+        AND "bill_id" = ${billId}::uuid
+      ORDER BY "created_at" ASC
+    `);
+    adjustments = ((adjRes.rows || adjRes) || []).map((a: any) => ({
+      id: a.id,
+      adjustmentType: a.adjustment_type,
+      amountPaise: Number(a.amount_paise),
+      reason: a.reason ?? null,
+      createdAt: new Date(a.created_at).toISOString(),
+    }));
+  }
+
+  const paymentsRes: any = await tx.execute(sql`
+    SELECT
+      p."id",
+      p."payment_method",
+      p."amount_paise",
+      p."reference_id",
+      p."recorded_at",
+      CASE WHEN v."id" IS NOT NULL THEN true ELSE false END AS is_voided
+    FROM "payments" p
+    LEFT JOIN "payment_void_events" v
+      ON v."tenant_id" = p."tenant_id"
+     AND v."outlet_id" = p."outlet_id"
+     AND v."payment_id" = p."id"
+    WHERE p."tenant_id" = ${tenantId}::uuid
+      AND p."outlet_id" = ${outletId}::uuid
+      AND p."bill_id" = ${billId}::uuid
+    ORDER BY p."recorded_at" ASC
+  `);
+  const payments: BillReceiptPaymentView[] = ((paymentsRes.rows || paymentsRes) || []).map((p: any) => ({
+    id: p.id,
+    paymentMethod: p.payment_method as PaymentMethod,
+    amountPaise: Number(p.amount_paise),
+    referenceId: p.reference_id ?? null,
+    isVoided: Boolean(p.is_voided),
+    recordedAt: new Date(p.recorded_at).toISOString(),
+  }));
+
+  return {
+    receiptType: 'ORDER_PAYMENT_RECEIPT',
+    businessName: meta?.business_name || 'ASSO Partner',
+    outletName: meta?.outlet_name || 'Outlet',
+    receiptTimestamp: new Date().toISOString(),
+    billId: billSummary.billId,
+    sessionId: meta?.session_id ?? null,
+    orderId: primaryOrder?.id ?? null,
+    dailyOrderNumber: formatDailyOrderNumber(primaryOrder?.daily_order_number),
+    destination: {
+      fulfillmentMode: primaryOrder?.fulfillment_mode ?? primaryOrder?.context_type ?? null,
+      contextLabel: primaryOrder?.context_label ?? null,
+      screenLabel: primaryOrder?.screen_label ?? null,
+      seatNumber: primaryOrder?.seat_number ?? null,
+    },
+    items,
+    subtotalPaise: billSummary.subtotalPaise,
+    taxPaise: billSummary.taxPaise,
+    roundOffPaise: Number(meta?.round_off_paise || 0),
+    adjustments,
+    totalPayablePaise: billSummary.totalPayablePaise,
+    netValidPaise: billSummary.netValidPaise,
+    remainingBalancePaise: Math.max(0, billSummary.totalPayablePaise - billSummary.netValidPaise),
+    derivedStatus: billSummary.derivedStatus,
+    isClosed: billSummary.isClosed,
+    closureKind: billSummary.closureKind,
+    closedAt: meta?.closed_at ? new Date(meta.closed_at).toISOString() : null,
+    payments,
+  };
+}
+
+/**
+ * Staff-scoped read-only Order & Payment Receipt projection.
+ */
+export async function getStaffBillReceiptOperation(
+  tx: any,
+  principal: StaffPrincipal,
+  billId: string,
+  outletId: string,
+): Promise<BillReceiptView> {
+  if (!billId || !UUID_REGEX.test(billId)) {
+    throw new DomainError('invalid_bill_id', 'Bill ID must be a valid UUID', 400);
+  }
+  if (!outletId || !UUID_REGEX.test(outletId)) {
+    throw new DomainError('invalid_outlet_id', 'Outlet ID must be a valid UUID', 400);
+  }
+
+  const assignmentRes: any = await tx.execute(sql`
+    SELECT 1
+    FROM "staff_outlet_assignments"
+    WHERE "tenant_id" = ${principal.tenantId}::uuid
+      AND "staff_user_id" = ${principal.userId}::uuid
+      AND "outlet_id" = ${outletId}::uuid
+    LIMIT 1
+  `);
+  const assignmentRows = assignmentRes.rows || assignmentRes;
+  if (!assignmentRows || assignmentRows.length === 0) {
+    throw new DomainError('outlet_access_denied', 'Staff member is not assigned to this outlet', 403);
+  }
+
+  return buildBillReceiptProjection(tx, principal.tenantId, outletId, billId);
+}
+
+/**
+ * Customer-scoped read-only Order & Payment Receipt projection.
+ * Supports both billed orders and pre-bill orders (AwaitingStaffAcceptance / AwaitingPayment).
+ */
+export async function getCustomerOrderReceiptOperation(
+  tx: any,
+  params: { tenantId: string; outletId: string; orderId: string; billId: string | null },
+): Promise<BillReceiptView> {
+  if (params.billId) {
+    return buildBillReceiptProjection(tx, params.tenantId, params.outletId, params.billId, params.orderId);
+  }
+
+  const cinemaColRes: any = await tx.execute(sql`
+    SELECT COUNT(*)::int AS cnt
+    FROM pg_attribute
+    WHERE attrelid = 'orders'::regclass
+      AND attname IN ('screen_id', 'screen_label', 'seat_number', 'fulfillment_mode')
+      AND NOT attisdropped
+  `);
+  const hasCinemaCols = Number(((cinemaColRes.rows || cinemaColRes)[0]?.cnt) ?? 0) === 4;
+
+  const orderRes: any = await tx.execute(sql`
+    SELECT
+      ord."id",
+      ord."session_id",
+      ord."daily_order_number",
+      ord."subtotal_paise",
+      ord."tax_paise",
+      ord."total_paise",
+      ${hasCinemaCols ? sql`ord."screen_label", ord."seat_number", ord."fulfillment_mode",` : sql``}
+      t."name" AS "business_name",
+      o."name" AS "outlet_name",
+      sc."label" AS "context_label",
+      sc."context_type" AS "context_type"
+    FROM "orders" ord
+    JOIN "tenants" t ON t."id" = ord."tenant_id"
+    JOIN "outlets" o ON o."id" = ord."outlet_id" AND o."tenant_id" = ord."tenant_id"
+    LEFT JOIN "service_contexts" sc
+      ON sc."id" = ord."context_id"
+     AND sc."tenant_id" = ord."tenant_id"
+     AND sc."outlet_id" = ord."outlet_id"
+    WHERE ord."tenant_id" = ${params.tenantId}::uuid
+      AND ord."outlet_id" = ${params.outletId}::uuid
+      AND ord."id" = ${params.orderId}::uuid
+    LIMIT 1
+  `);
+  const row = (orderRes.rows || orderRes)[0];
+  if (!row) {
+    throw new DomainError('order_not_found', 'Order not found', 404);
+  }
+
+  const items = await fetchReceiptOrderLines(tx, [row.id]);
+  const totalPayablePaise = Number(row.total_paise || 0);
+  const derivedStatus = deriveBillPaymentStatus(totalPayablePaise, 0);
+
+  return {
+    receiptType: 'ORDER_PAYMENT_RECEIPT',
+    businessName: row.business_name || 'ASSO Partner',
+    outletName: row.outlet_name || 'Outlet',
+    receiptTimestamp: new Date().toISOString(),
+    billId: null,
+    sessionId: row.session_id ?? null,
+    orderId: row.id,
+    dailyOrderNumber: formatDailyOrderNumber(row.daily_order_number),
+    destination: {
+      fulfillmentMode: row.fulfillment_mode ?? row.context_type ?? null,
+      contextLabel: row.context_label ?? null,
+      screenLabel: row.screen_label ?? null,
+      seatNumber: row.seat_number ?? null,
+    },
+    items,
+    subtotalPaise: Number(row.subtotal_paise || 0),
+    taxPaise: Number(row.tax_paise || 0),
+    roundOffPaise: 0,
+    adjustments: [],
+    totalPayablePaise,
+    netValidPaise: 0,
+    remainingBalancePaise: totalPayablePaise,
+    derivedStatus,
+    isClosed: false,
+    closureKind: null,
+    closedAt: null,
+    payments: [],
   };
 }
 

@@ -41,6 +41,7 @@ export const TrackOrderModal: FC<TrackOrderModalProps> = ({
   const [showManualForm, setShowManualForm] = useState<boolean>(false);
 
   const [orderIdInput, setOrderIdInput] = useState<string>('');
+  const [trackingCodeInput, setTrackingCodeInput] = useState<string>('');
   const [validating, setValidating] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -73,6 +74,7 @@ export const TrackOrderModal: FC<TrackOrderModalProps> = ({
     setErrorMsg(null);
 
     const trimmedOrderId = orderIdInput.trim();
+    const trimmedTrackingCode = trackingCodeInput.trim();
 
     if (!trimmedOrderId) {
       setErrorMsg('Please enter your Order ID.');
@@ -88,15 +90,18 @@ export const TrackOrderModal: FC<TrackOrderModalProps> = ({
 
     setValidating(true);
     try {
-      const res = await apiClient.getCustomerOrder(trimmedOrderId);
+      const res = await apiClient.getCustomerOrder(
+        trimmedOrderId,
+        trimmedTrackingCode || undefined,
+      );
       const fetchedOrder = res.order;
 
-      // Securely persist tracking context from actual API response fields
+      // Persist tracking context from user-supplied capability (never returned by GET /orders/:id)
       saveRecentOrder({
         orderId: fetchedOrder.id,
         tenantId: fetchedOrder.tenant_id ?? '',
         outletId: fetchedOrder.outlet_id ?? '',
-        trackingToken: fetchedOrder.tracking_token,
+        trackingToken: trimmedTrackingCode,
         qrToken: currentQrToken,
         dailyOrderNumber: fetchedOrder.daily_order_number,
         createdAt: fetchedOrder.created_at,
@@ -109,6 +114,8 @@ export const TrackOrderModal: FC<TrackOrderModalProps> = ({
         setErrorMsg(
           'Please enter your full Order ID (e.g. ord-3f486e1a-5864-476c-957f-48187dea9f81). Daily numbers such as #005 are for counter pickup and cannot be used for order tracking.'
         );
+      } else if (msg.includes('401') || msg.includes('tracking_token') || msg.includes('Authorization required')) {
+        setErrorMsg('Please enter the private Tracking Code from your order confirmation or receipt to view this order.');
       } else {
         setErrorMsg('Unable to find an order with this Order ID. Please check the ID from your receipt or confirmation screen.');
       }
@@ -362,6 +369,36 @@ export const TrackOrderModal: FC<TrackOrderModalProps> = ({
               <p style={{ fontSize: '11px', color: '#64748B', margin: '6px 0 0 0', lineHeight: 1.4 }}>
                 Enter the full Order ID shown on your order confirmation screen or payment receipt.
               </p>
+            </div>
+
+            <div style={{ marginBottom: '18px' }}>
+              <label
+                htmlFor="lookup-tracking-code-input"
+                style={{ display: 'block', fontSize: '13px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}
+              >
+                Tracking Code <span style={{ fontWeight: 400, color: '#64748B' }}>(required on another device)</span>
+              </label>
+              <input
+                id="lookup-tracking-code-input"
+                data-testid="lookup-tracking-code-input"
+                type="text"
+                value={trackingCodeInput}
+                onChange={(e) => {
+                  setTrackingCodeInput(e.target.value);
+                }}
+                placeholder="e.g. trk_..."
+                disabled={validating}
+                style={{
+                  width: '100%',
+                  padding: '11px 14px',
+                  borderRadius: '12px',
+                  border: '1px solid #CBD5E1',
+                  fontSize: '14px',
+                  color: '#0F172A',
+                  outline: 'none',
+                  boxSizing: 'border-box',
+                }}
+              />
             </div>
 
             <button
