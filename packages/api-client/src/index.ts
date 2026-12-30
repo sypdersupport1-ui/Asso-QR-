@@ -430,6 +430,7 @@ export interface StaffOrderResponse {
   deliveredByStaffName?: string | null;
   assignedDeliveryStaffId?: string | null;
   assignedDeliveryStaffName?: string | null;
+  deliveryAssignmentAcceptedAt?: string | null;
   billId?: string | null;
   sessionId?: string | null;
   subtotalPaise: number;
@@ -1117,6 +1118,83 @@ export class ApiClient {
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error?.message || `Failed to confirm seat delivery: HTTP ${res.status}`);
+    }
+
+    return await res.json();
+  }
+
+  async listAssignedDeliveries(
+    outletId: string,
+    staffSessionToken?: string,
+  ): Promise<{
+    deliveries: Array<{
+      id: string;
+      outletId: string;
+      dailyOrderNumber: string | null;
+      screenId: string | null;
+      screenLabel: string | null;
+      seatNumber: string | null;
+      fulfillmentMode: 'SeatDelivery';
+      status: string;
+      kitchenHandoverCompleted: boolean;
+      assignedDeliveryStaffId: string;
+      deliveryAssignmentAcceptedAt: string | null;
+      createdAt: string;
+      releasedAt: string | null;
+      items: Array<{
+        itemId: string;
+        itemName: string;
+        quantity: number;
+        notes: string | null;
+        modifiersSnapshot: unknown[];
+      }>;
+    }>;
+  }> {
+    const headers: Record<string, string> = {};
+    if (staffSessionToken) headers['Authorization'] = `Bearer ${staffSessionToken}`;
+
+    const res = await this.staffFetch(
+      `${this.baseUrl}/staff/v1/outlets/${encodeURIComponent(outletId)}/assigned-deliveries`,
+      { headers },
+    );
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error?.message || `Failed to list assigned deliveries: HTTP ${res.status}`);
+    }
+
+    return await res.json();
+  }
+
+  async acceptSeatDeliveryHandover(
+    outletId: string,
+    orderId: string,
+    staffSessionToken?: string,
+  ): Promise<{
+    orderId: string;
+    outletId: string;
+    assignedDeliveryStaffId: string;
+    acceptedAt: string;
+    idempotentReplay?: boolean;
+  }> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (staffSessionToken) {
+      headers['Authorization'] = `Bearer ${staffSessionToken}`;
+    }
+
+    const res = await this.staffFetch(
+      `${this.baseUrl}/staff/v1/outlets/${encodeURIComponent(outletId)}/orders/${encodeURIComponent(orderId)}/accept-delivery`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({}),
+      },
+    );
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error?.message || `Failed to accept delivery handover: HTTP ${res.status}`);
     }
 
     return await res.json();

@@ -368,7 +368,12 @@ describe('Customer KDS Status Projection (GET /customer/v1/orders/:id)', () => {
     assert.equal(r10.body.order.status, 'Released');
     assert.equal(r10.body.order.kitchen_handover_completed, true);
 
-    // 11. Cinema final delivery -> Completed
+    // 11. Assigned delivery employee accepts handover, then completes cinema final delivery -> Completed
+    const acceptRes = await server.inject({
+      method: 'POST',
+      url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx.orderId}/accept-delivery`,
+    });
+    assert.equal(acceptRes.statusCode, 200, acceptRes.body);
     const delRes = await server.inject({
       method: 'POST',
       url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx.orderId}/deliver`,

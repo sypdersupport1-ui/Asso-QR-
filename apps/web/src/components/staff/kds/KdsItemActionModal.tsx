@@ -33,6 +33,7 @@ export interface KdsItemActionModalProps {
   item: KdsItemData;
   fulfillmentMode?: string | null | undefined;
   assignedDeliveryStaffId?: string | null | undefined;
+  deliveryAssignmentAcceptedAt?: string | null | undefined;
   deliveryStaff?: Array<{ id: string; name: string; role: string }> | undefined;
   deviceToken?: string | undefined;
   staffSessionToken?: string | undefined;
@@ -49,6 +50,7 @@ export const KdsItemActionModal: FC<KdsItemActionModalProps> = ({
   item,
   fulfillmentMode,
   assignedDeliveryStaffId,
+  deliveryAssignmentAcceptedAt,
   deliveryStaff = [],
   deviceToken,
   staffSessionToken,
@@ -65,7 +67,6 @@ export const KdsItemActionModal: FC<KdsItemActionModalProps> = ({
   const [receivingStaffId, setReceivingStaffId] = useState<string>(
     assignedDeliveryStaffId || deliveryStaff[0]?.id || '',
   );
-  const [receivingStaffPin, setReceivingStaffPin] = useState<string>('');
 
   // Cancellation state
   const [cancelQty, setCancelQty] = useState<number>(1);
@@ -98,15 +99,9 @@ export const KdsItemActionModal: FC<KdsItemActionModalProps> = ({
   };
 
   const handleHandover = async () => {
-    if (fulfillmentMode === 'SeatDelivery') {
-      if (!receivingStaffId) {
-        setErrorMsg('Please select an eligible delivery employee.');
-        return;
-      }
-      if (!receivingStaffPin.trim()) {
-        setErrorMsg('Recipient staff PIN acknowledgement is required.');
-        return;
-      }
+    if (fulfillmentMode === 'SeatDelivery' && !receivingStaffId) {
+      setErrorMsg('Please select an eligible delivery employee.');
+      return;
     }
     setLoading(true);
     setErrorMsg(null);
@@ -117,9 +112,7 @@ export const KdsItemActionModal: FC<KdsItemActionModalProps> = ({
         item.id,
         {
           handoverQuantity: handoverQty,
-          ...(fulfillmentMode === 'SeatDelivery'
-            ? { receivingStaffId, receivingStaffPin: receivingStaffPin.trim() }
-            : {}),
+          ...(fulfillmentMode === 'SeatDelivery' ? { receivingStaffId } : {}),
         },
         { deviceToken, staffToken: staffSessionToken }
       )) as { ticket: unknown };
@@ -418,55 +411,39 @@ export const KdsItemActionModal: FC<KdsItemActionModalProps> = ({
                 />
               </div>
               {fulfillmentMode === 'SeatDelivery' && (
-                <>
-                  <div style={{ marginBottom: '12px' }}>
-                    <label style={{ display: 'block', fontSize: '13px', color: '#cbd5e1', marginBottom: '6px' }}>
-                      Receiving Delivery Employee
-                    </label>
-                    <select
-                      value={receivingStaffId}
-                      onChange={(e) => { setReceivingStaffId(e.target.value); }}
-                      disabled={Boolean(assignedDeliveryStaffId)}
-                      data-testid="handover-delivery-staff-select"
-                      style={{
-                        width: '100%',
-                        padding: '10px',
-                        background: '#1e293b',
-                        color: '#f8fafc',
-                        border: '1px solid #334155',
-                        borderRadius: '6px',
-                      }}
-                    >
-                      <option value="">Select delivery employee...</option>
-                      {deliveryStaff.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name} ({s.role})
-                        </option>
-                      ))}
-                    </select>
+                <div style={{ marginBottom: '16px' }}>
+                  <label style={{ display: 'block', fontSize: '13px', color: '#cbd5e1', marginBottom: '6px' }}>
+                    Assign Delivery Employee
+                  </label>
+                  <select
+                    value={receivingStaffId}
+                    onChange={(e) => { setReceivingStaffId(e.target.value); }}
+                    disabled={Boolean(assignedDeliveryStaffId)}
+                    data-testid="handover-delivery-staff-select"
+                    style={{
+                      width: '100%',
+                      padding: '10px',
+                      background: '#1e293b',
+                      color: '#f8fafc',
+                      border: '1px solid #334155',
+                      borderRadius: '6px',
+                    }}
+                  >
+                    <option value="">Select delivery employee...</option>
+                    {deliveryStaff.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.role})
+                      </option>
+                    ))}
+                  </select>
+                  <div data-testid="handover-assignment-status" style={{ fontSize: '12px', color: '#94a3b8', marginTop: '6px' }}>
+                    {assignedDeliveryStaffId
+                      ? deliveryAssignmentAcceptedAt
+                        ? 'Status: Accepted — In Custody'
+                        : 'Status: Assigned — Awaiting Acceptance by employee'
+                      : 'Employee will independently accept handover from their own session.'}
                   </div>
-                  <div style={{ marginBottom: '16px' }}>
-                    <label style={{ display: 'block', fontSize: '13px', color: '#cbd5e1', marginBottom: '6px' }}>
-                      Recipient Staff PIN Acknowledgement
-                    </label>
-                    <input
-                      type="password"
-                      inputMode="numeric"
-                      value={receivingStaffPin}
-                      onChange={(e) => { setReceivingStaffPin(e.target.value); }}
-                      placeholder="Enter recipient 4-6 digit PIN"
-                      data-testid="handover-delivery-pin-input"
-                      style={{
-                        width: '100%',
-                        padding: '10px',
-                        background: '#1e293b',
-                        color: '#f8fafc',
-                        border: '1px solid #334155',
-                        borderRadius: '6px',
-                      }}
-                    />
-                  </div>
-                </>
+                </div>
               )}
               <button
                 type="button"

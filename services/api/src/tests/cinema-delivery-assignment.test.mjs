@@ -354,7 +354,7 @@ describe('Cinema Delivery Staff Assignment & Dual-Identity Handover', () => {
     }
   });
 
-  it('4-7. Rejects inactive staff, unauthorized Kitchen role, invalid PIN, and missing recipient on SeatDelivery handover', async () => {
+  it('4-7. Rejects inactive staff, unauthorized roles without seat_delivery.receive, and missing recipient on SeatDelivery assignment', async () => {
     const alice = await resolvePrincipal(STAFF.ALICE_BO.auth);
     const fx = await seedCinemaOrder({ seatNumber: 'D2' });
     const server = await buildTestServer({ databaseOptions: { db }, fastifyOptions: { logger: false }, testStaffPrincipal: alice });
@@ -367,21 +367,12 @@ describe('Cinema Delivery Staff Assignment & Dual-Identity Handover', () => {
       assert.equal(rMissing.statusCode, 400);
       assert.equal(JSON.parse(rMissing.body).error.code, 'receiving_staff_required');
 
-      // Invalid PIN
-      const rBadPin = await server.inject({
-        method: 'POST',
-        url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId1}/handover`,
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ receivingStaffId: STAFF.RUNNER_1.id, receivingStaffPin: '9999' }),
-      });
-      assert.equal(rBadPin.statusCode, 401);
-
       // Inactive staff
       const rInactive = await server.inject({
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId1}/handover`,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ receivingStaffId: STAFF.INACTIVE_RUNNER.id, receivingStaffPin: '1111' }),
+        body: JSON.stringify({ receivingStaffId: STAFF.INACTIVE_RUNNER.id }),
       });
       assert.equal(rInactive.statusCode, 403);
 
@@ -390,7 +381,7 @@ describe('Cinema Delivery Staff Assignment & Dual-Identity Handover', () => {
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId1}/handover`,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ receivingStaffId: STAFF.OTHER_OUTLET_RUNNER.id, receivingStaffPin: '1111' }),
+        body: JSON.stringify({ receivingStaffId: STAFF.OTHER_OUTLET_RUNNER.id }),
       });
       assert.equal(rOtherOutlet.statusCode, 403);
 
@@ -399,7 +390,7 @@ describe('Cinema Delivery Staff Assignment & Dual-Identity Handover', () => {
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId1}/handover`,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ receivingStaffId: STAFF.KITCHEN_COOK.id, receivingStaffPin: '3333' }),
+        body: JSON.stringify({ receivingStaffId: STAFF.KITCHEN_COOK.id }),
       });
       assert.equal(rKitchen.statusCode, 403);
       assert.equal(JSON.parse(rKitchen.body).error.code, 'seat_delivery_unauthorized');
@@ -416,46 +407,48 @@ describe('Cinema Delivery Staff Assignment & Dual-Identity Handover', () => {
           method: 'POST',
           url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId1}/handover`,
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ receivingStaffId: unauthorizedRecipientId, receivingStaffPin: '1111' }),
+          body: JSON.stringify({ receivingStaffId: unauthorizedRecipientId }),
         });
         assert.equal(rGen.statusCode, 403);
         assert.equal(JSON.parse(rGen.body).error.code, 'seat_delivery_unauthorized');
       }
 
-      // Manager WITH explicit seat_delivery.receive IS allowed as recipient
+      // Manager WITH explicit seat_delivery.receive IS allowed as recipient (without PIN)
       const rMgrWithPerm = await server.inject({
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId1}/handover`,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ receivingStaffId: STAFF.MGR_WITH_PERM.id, receivingStaffPin: '1111' }),
+        body: JSON.stringify({ receivingStaffId: STAFF.MGR_WITH_PERM.id }),
       });
       assert.equal(rMgrWithPerm.statusCode, 200);
+      assert.equal(JSON.parse(rMgrWithPerm.body).ticket.deliveryAssignmentAcceptedAt, null);
     } finally {
       await server.close();
     }
   });
 
-  it('8-9, 15. Records dual-identity handover audit, enforces multi-ticket consistency, and blocks duplicate handover', async () => {
+  it('8-9, 15. Assigns without PIN, records audit, enforces multi-ticket consistency, and blocks duplicate handover', async () => {
     const alice = await resolvePrincipal(STAFF.ALICE_BO.auth);
     const fx = await seedCinemaOrder({ seatNumber: 'D3', multiTicket: true });
     const server = await buildTestServer({ databaseOptions: { db }, fastifyOptions: { logger: false }, testStaffPrincipal: alice });
     try {
-      // First ticket handed over to RUNNER_1
+      // First ticket assigned to RUNNER_1 WITHOUT PIN
       const ho1 = await server.inject({
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId1}/items/${fx.ticketItemId1}/handover`,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ handoverQuantity: 1, receivingStaffId: STAFF.RUNNER_1.id, receivingStaffPin: '1111' }),
+        body: JSON.stringify({ handoverQuantity: 1, receivingStaffId: STAFF.RUNNER_1.id }),
       });
       assert.equal(ho1.statusCode, 200);
       assert.equal(JSON.parse(ho1.body).ticket.assignedDeliveryStaffId, STAFF.RUNNER_1.id);
+      assert.equal(JSON.parse(ho1.body).ticket.deliveryAssignmentAcceptedAt, null);
 
       // Duplicate handover on already handed over ticket fails with 409
       const dupHo = await server.inject({
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId1}/handover`,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ receivingStaffId: STAFF.RUNNER_1.id, receivingStaffPin: '1111' }),
+        body: JSON.stringify({ receivingStaffId: STAFF.RUNNER_1.id }),
       });
       assert.equal(dupHo.statusCode, 409);
 
@@ -464,7 +457,7 @@ describe('Cinema Delivery Staff Assignment & Dual-Identity Handover', () => {
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId2}/handover`,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ receivingStaffId: STAFF.RUNNER_2.id, receivingStaffPin: '2222' }),
+        body: JSON.stringify({ receivingStaffId: STAFF.RUNNER_2.id }),
       });
       assert.equal(ho2Mismatch.statusCode, 409);
       assert.equal(JSON.parse(ho2Mismatch.body).error.code, 'delivery_staff_mismatch');
@@ -474,11 +467,11 @@ describe('Cinema Delivery Staff Assignment & Dual-Identity Handover', () => {
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId2}/handover`,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ receivingStaffId: STAFF.RUNNER_1.id, receivingStaffPin: '1111' }),
+        body: JSON.stringify({ receivingStaffId: STAFF.RUNNER_1.id }),
       });
       assert.equal(ho2Ok.statusCode, 200);
 
-      // Verify dual-identity audit in kitchen_ticket_events
+      // Verify assignment audit in kitchen_ticket_events
       const evRes = await db.execute(sql`
         SELECT actor_staff_id, payload
         FROM kitchen_ticket_events
@@ -490,31 +483,91 @@ describe('Cinema Delivery Staff Assignment & Dual-Identity Handover', () => {
       const payload = typeof ev.payload === 'string' ? JSON.parse(ev.payload) : ev.payload;
       assert.equal(payload.receivingStaffId, STAFF.RUNNER_1.id);
       assert.equal(payload.receivingStaffName, 'Runner One');
-      assert.equal(payload.acknowledgementMethod, 'STAFF_OPERATOR_PIN');
+      assert.equal(payload.assignmentState, 'AWAITING_ACCEPTANCE');
     } finally {
       await server.close();
     }
   });
 
-  it('10-14, 16, 18-19. Enforces reassignment RBAC+audit, delivery ownership, manager override with reason, session_id=NULL, and tracking/receipt auth', async () => {
+  it('10-14, 16, 18-19. Enforces independent acceptance, delivery custody, reassignment resetting acceptance, manager override, and tracking/receipt auth', async () => {
     const alice = await resolvePrincipal(STAFF.ALICE_BO.auth);
     const runner1 = await resolvePrincipal(STAFF.RUNNER_1.auth);
     const runner2 = await resolvePrincipal(STAFF.RUNNER_2.auth);
+    const cook = await resolvePrincipal(STAFF.KITCHEN_COOK.auth);
     const fx = await seedCinemaOrder({ seatNumber: 'D4' });
 
     const aliceSrv = await buildTestServer({ databaseOptions: { db }, fastifyOptions: { logger: false }, testStaffPrincipal: alice });
     const r1Srv = await buildTestServer({ databaseOptions: { db }, fastifyOptions: { logger: false }, testStaffPrincipal: runner1 });
     const r2Srv = await buildTestServer({ databaseOptions: { db }, fastifyOptions: { logger: false }, testStaffPrincipal: runner2 });
+    const cookSrv = await buildTestServer({ databaseOptions: { db }, fastifyOptions: { logger: false }, testStaffPrincipal: cook });
 
     try {
-      // Handover to RUNNER_1
+      // Manager assigns RUNNER_1 without PIN
       const ho = await aliceSrv.inject({
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId1}/handover`,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ receivingStaffId: STAFF.RUNNER_1.id, receivingStaffPin: '1111' }),
+        body: JSON.stringify({ receivingStaffId: STAFF.RUNNER_1.id }),
       });
       assert.equal(ho.statusCode, 200);
+
+      // Assigned recipient sees pending assignment in staff orders list
+      const r1Orders = await r1Srv.inject({
+        method: 'GET',
+        url: `/staff/v1/orders?outlet_id=${OUTLET_CINEMA}&status=Released`,
+      });
+      assert.equal(r1Orders.statusCode, 200);
+      const pendingOrder = JSON.parse(r1Orders.body).orders.find((o) => o.id === fx.orderId);
+      assert.equal(pendingOrder.assignedDeliveryStaffId, STAFF.RUNNER_1.id);
+      assert.equal(pendingOrder.deliveryAssignmentAcceptedAt, null);
+
+      // Assigned-but-unaccepted RUNNER_1 CANNOT deliver -> 409 delivery_acceptance_required
+      const unacceptedDeliver = await r1Srv.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx.orderId}/deliver`,
+      });
+      assert.equal(unacceptedDeliver.statusCode, 409);
+      assert.equal(JSON.parse(unacceptedDeliver.body).error.code, 'delivery_acceptance_required');
+
+      // Manager (Alice) CANNOT impersonate/accept on behalf of RUNNER_1 -> 403
+      const mgrAcceptDenied = await aliceSrv.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx.orderId}/accept-delivery`,
+      });
+      assert.equal(mgrAcceptDenied.statusCode, 403);
+
+      // Wrong employee (RUNNER_2) and Kitchen (Emma/Cook) CANNOT accept -> 403
+      const r2AcceptDenied = await r2Srv.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx.orderId}/accept-delivery`,
+      });
+      assert.equal(r2AcceptDenied.statusCode, 403);
+      const cookAcceptDenied = await cookSrv.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx.orderId}/accept-delivery`,
+      });
+      assert.equal(cookAcceptDenied.statusCode, 403);
+
+      // Assigned employee RUNNER_1 accepts custody -> 200
+      const r1AcceptOk = await r1Srv.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx.orderId}/accept-delivery`,
+      });
+      assert.equal(r1AcceptOk.statusCode, 200);
+      assert.ok(JSON.parse(r1AcceptOk.body).acceptedAt);
+
+      // Duplicate acceptance by same employee is idempotent -> 200 with identical acceptedAt and no duplicate audit event
+      const r1AcceptFirstBody = JSON.parse(r1AcceptOk.body);
+      assert.equal(r1AcceptFirstBody.idempotentReplay, false);
+      const r1AcceptDup = await r1Srv.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx.orderId}/accept-delivery`,
+      });
+      assert.equal(r1AcceptDup.statusCode, 200);
+      const r1AcceptDupBody = JSON.parse(r1AcceptDup.body);
+      assert.equal(r1AcceptDupBody.idempotentReplay, true);
+      assert.equal(r1AcceptDupBody.acceptedAt, r1AcceptFirstBody.acceptedAt);
+      assert.equal(r1AcceptDupBody.assignedDeliveryStaffId, STAFF.RUNNER_1.id);
 
       // Customer tracking shows Out for Delivery before seat delivery
       const trackPre = await aliceSrv.inject({
@@ -560,7 +613,7 @@ describe('Cinema Delivery Staff Assignment & Dual-Identity Handover', () => {
       assert.equal(mgrNoOverride.statusCode, 403);
       assert.equal(JSON.parse(mgrNoOverride.body).error.code, 'seat_delivery_unauthorized');
 
-      // Authorized manager reassignment to RUNNER_2 succeeds and writes audit event
+      // Authorized manager reassignment to RUNNER_2 resets acceptance state and writes audit event
       const okReassign = await aliceSrv.inject({
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx.orderId}/reassign-delivery`,
@@ -570,37 +623,304 @@ describe('Cinema Delivery Staff Assignment & Dual-Identity Handover', () => {
       assert.equal(okReassign.statusCode, 200);
       assert.equal(JSON.parse(okReassign.body).assignedDeliveryStaffId, STAFF.RUNNER_2.id);
 
-      // Now RUNNER_1 is no longer assigned -> 403, while manager override with reason succeeds and records Alice in delivered_by_staff_id
+      // Acceptance was reset to NULL; previous RUNNER_1 lost delivery authority -> 403
       const r1Denied = await r1Srv.inject({
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx.orderId}/deliver`,
       });
       assert.equal(r1Denied.statusCode, 403);
 
-      const mgrOverride = await aliceSrv.inject({
+      // New assignee RUNNER_2 cannot deliver until RUNNER_2 accepts -> 409 delivery_acceptance_required
+      const r2UnacceptedDeliver = await r2Srv.inject({
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx.orderId}/deliver`,
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ managerOverride: true, overrideReason: 'VIP guest urgent delivery' }),
       });
-      assert.equal(mgrOverride.statusCode, 200);
-      const deliveredOrder = JSON.parse(mgrOverride.body).order;
-      assert.equal(deliveredOrder.status, 'Completed');
-      assert.equal(deliveredOrder.deliveredByStaffId, STAFF.ALICE_BO.id);
+      assert.equal(r2UnacceptedDeliver.statusCode, 409);
+      assert.equal(JSON.parse(r2UnacceptedDeliver.body).error.code, 'delivery_acceptance_required');
 
-      // Cinema session_id remains NULL and audit events exist
-      const dbOrder = (await db.execute(sql`SELECT session_id, assigned_delivery_staff_id, delivered_by_staff_id FROM orders WHERE id = ${fx.orderId}::uuid`)).rows[0];
+      // RUNNER_2 accepts custody and completes delivery -> 200
+      const r2AcceptOk = await r2Srv.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx.orderId}/accept-delivery`,
+      });
+      assert.equal(r2AcceptOk.statusCode, 200);
+
+      const r2DeliverOk = await r2Srv.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx.orderId}/deliver`,
+      });
+      assert.equal(r2DeliverOk.statusCode, 200);
+      const deliveredOrder = JSON.parse(r2DeliverOk.body).order;
+      assert.equal(deliveredOrder.status, 'Completed');
+      assert.equal(deliveredOrder.deliveredByStaffId, STAFF.RUNNER_2.id);
+
+      // Cinema session_id remains NULL and all audit events exist
+      const dbOrder = (await db.execute(sql`SELECT session_id, assigned_delivery_staff_id, delivery_assignment_accepted_at, delivered_by_staff_id FROM orders WHERE id = ${fx.orderId}::uuid`)).rows[0];
       assert.equal(dbOrder.session_id, null);
       assert.equal(dbOrder.assigned_delivery_staff_id, STAFF.RUNNER_2.id);
-      assert.equal(dbOrder.delivered_by_staff_id, STAFF.ALICE_BO.id);
+      assert.ok(dbOrder.delivery_assignment_accepted_at);
+      assert.equal(dbOrder.delivered_by_staff_id, STAFF.RUNNER_2.id);
 
-      const auditEvents = (await db.execute(sql`SELECT event_type FROM kitchen_ticket_events WHERE ticket_id = ${fx.ticketId1}::uuid`)).rows.map((r) => r.event_type);
-      assert.equal(auditEvents.includes('DELIVERY_REASSIGNED'), true);
-      assert.equal(auditEvents.includes('DELIVERY_MANAGER_OVERRIDE'), true);
+      const auditEvents = (await db.execute(sql`
+        SELECT event_type, tenant_id, outlet_id, order_id, actor_staff_id, recipient_staff_id, payload, created_at
+        FROM order_events
+        WHERE order_id = ${fx.orderId}::uuid
+        ORDER BY created_at ASC
+      `)).rows;
+      const assignedEvents = auditEvents.filter((r) => r.event_type === 'DELIVERY_ASSIGNED');
+      assert.equal(assignedEvents.length, 1);
+      assert.equal(assignedEvents[0].tenant_id, TENANT_A);
+      assert.equal(assignedEvents[0].outlet_id, OUTLET_CINEMA);
+      assert.equal(assignedEvents[0].order_id, fx.orderId);
+      assert.equal(assignedEvents[0].actor_staff_id, STAFF.ALICE_BO.id);
+      assert.equal(assignedEvents[0].recipient_staff_id, STAFF.RUNNER_1.id);
+      assert.equal(assignedEvents[0].payload.assignedDeliveryStaffId, STAFF.RUNNER_1.id);
+      assert.equal(assignedEvents[0].payload.assignmentState, 'AWAITING_ACCEPTANCE');
+      assert.ok(assignedEvents[0].created_at);
+
+      assert.equal(auditEvents.filter((r) => r.event_type === 'DELIVERY_ASSIGNMENT_ACCEPTED').length, 2);
+      assert.equal(auditEvents.some((r) => r.event_type === 'DELIVERY_REASSIGNED'), true);
+      assert.equal(auditEvents.some((r) => r.event_type === 'DELIVERY_COMPLETED'), true);
+
+      // Kitchen ticket events retain STATUS_CHANGED operational history without duplicating DELIVERY_ASSIGNED
+      const kdsEvents = (await db.execute(sql`
+        SELECT event_type FROM kitchen_ticket_events WHERE ticket_id IN (${fx.ticketId1}::uuid, ${fx.ticketId2}::uuid)
+      `)).rows.map((r) => r.event_type);
+      assert.equal(kdsEvents.includes('STATUS_CHANGED'), true);
+      assert.equal(kdsEvents.includes('DELIVERY_ASSIGNED'), false);
     } finally {
       await aliceSrv.close();
       await r1Srv.close();
       await r2Srv.close();
+      await cookSrv.close();
+    }
+  });
+
+  it('20. Server-side assigned-deliveries isolation, general /orders redaction, and concurrent idempotent acceptance', async () => {
+    const alice = await resolvePrincipal(STAFF.ALICE_BO.auth);
+    const runner1 = await resolvePrincipal(STAFF.RUNNER_1.auth);
+    const runner2 = await resolvePrincipal(STAFF.RUNNER_2.auth);
+    const cook = await resolvePrincipal(STAFF.KITCHEN_COOK.auth);
+
+    const fx1 = await seedCinemaOrder({ fulfillmentMode: 'SeatDelivery' });
+    const fx2 = await seedCinemaOrder({ fulfillmentMode: 'SeatDelivery' });
+    const fxUnassigned = await seedCinemaOrder({ fulfillmentMode: 'SeatDelivery' });
+
+    const aliceSrv = await buildTestServer({ databaseOptions: { db }, fastifyOptions: { logger: false }, testStaffPrincipal: alice });
+    const r1Srv = await buildTestServer({ databaseOptions: { db }, fastifyOptions: { logger: false }, testStaffPrincipal: runner1 });
+    const r2Srv = await buildTestServer({ databaseOptions: { db }, fastifyOptions: { logger: false }, testStaffPrincipal: runner2 });
+    const cookSrv = await buildTestServer({ databaseOptions: { db }, fastifyOptions: { logger: false }, testStaffPrincipal: cook });
+
+    try {
+      // Assign fx1 -> RUNNER_1, fx2 -> RUNNER_2, leave fxUnassigned unassigned
+      const ho1 = await aliceSrv.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx1.ticketId1}/handover`,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ receivingStaffId: STAFF.RUNNER_1.id }),
+      });
+      assert.equal(ho1.statusCode, 200);
+      const ho2 = await aliceSrv.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx2.ticketId1}/handover`,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ receivingStaffId: STAFF.RUNNER_2.id }),
+      });
+      assert.equal(ho2.statusCode, 200);
+
+      // 1. Dedicated GET /assigned-deliveries returns ONLY own assigned orders
+      const r1Assigned = await r1Srv.inject({
+        method: 'GET',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/assigned-deliveries?staff_id=${STAFF.RUNNER_2.id}`,
+      });
+      assert.equal(r1Assigned.statusCode, 200);
+      const r1Deliveries = JSON.parse(r1Assigned.body).deliveries;
+      assert.equal(r1Deliveries.some((d) => d.id === fx1.orderId), true);
+      assert.equal(r1Deliveries.some((d) => d.id === fx2.orderId), false);
+      assert.equal(r1Deliveries.some((d) => d.id === fxUnassigned.orderId), false);
+
+      const r2Assigned = await r2Srv.inject({
+        method: 'GET',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/assigned-deliveries`,
+      });
+      assert.equal(r2Assigned.statusCode, 200);
+      const r2Deliveries = JSON.parse(r2Assigned.body).deliveries;
+      assert.equal(r2Deliveries.some((d) => d.id === fx2.orderId), true);
+      assert.equal(r2Deliveries.some((d) => d.id === fx1.orderId), false);
+
+      // Kitchen (without seat_delivery.receive) cannot access /assigned-deliveries -> 403
+      const cookAssigned = await cookSrv.inject({
+        method: 'GET',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/assigned-deliveries`,
+      });
+      assert.equal(cookAssigned.statusCode, 403);
+
+      // Cross-outlet / cross-tenant denied -> 403
+      const crossOutlet = await r1Srv.inject({
+        method: 'GET',
+        url: `/staff/v1/outlets/${OUTLET_DINEIN}/assigned-deliveries`,
+      });
+      assert.equal(crossOutlet.statusCode, 403);
+
+      // 2. General GET /staff/v1/orders isolates other runners' SeatDelivery orders
+      const r1Orders = await r1Srv.inject({
+        method: 'GET',
+        url: `/staff/v1/orders?outlet_id=${OUTLET_CINEMA}&status=Released&assigned_to_me=false&staff_id=${STAFF.RUNNER_2.id}`,
+      });
+      assert.equal(r1Orders.statusCode, 200);
+      const r1OrderList = JSON.parse(r1Orders.body).orders;
+      assert.equal(r1OrderList.some((o) => o.id === fx1.orderId), true);
+      assert.equal(r1OrderList.some((o) => o.id === fx2.orderId), false);
+
+      // Manager retains full visibility of both runners' orders
+      const aliceOrders = await aliceSrv.inject({
+        method: 'GET',
+        url: `/staff/v1/orders?outlet_id=${OUTLET_CINEMA}&status=Released`,
+      });
+      assert.equal(aliceOrders.statusCode, 200);
+      const aliceOrderList = JSON.parse(aliceOrders.body).orders;
+      const aFx1 = aliceOrderList.find((o) => o.id === fx1.orderId);
+      const aFx2 = aliceOrderList.find((o) => o.id === fx2.orderId);
+      assert.equal(aFx1.assignedDeliveryStaffId, STAFF.RUNNER_1.id);
+      assert.equal(aFx2.assignedDeliveryStaffId, STAFF.RUNNER_2.id);
+
+      // Kitchen (non-manager, no seat_delivery.receive) retains order access with delivery assignment redacted
+      const cookOrders = await cookSrv.inject({
+        method: 'GET',
+        url: `/staff/v1/orders?outlet_id=${OUTLET_CINEMA}&status=Released`,
+      });
+      assert.equal(cookOrders.statusCode, 200);
+      const cFx2 = JSON.parse(cookOrders.body).orders.find((o) => o.id === fx2.orderId);
+      assert.ok(cFx2);
+      assert.equal(cFx2.assignedDeliveryStaffId, null);
+      assert.equal(cFx2.assignedDeliveryStaffName, null);
+
+      // 3. Concurrent acceptance by RUNNER_1 produces identical acceptedAt and single audit event
+      const [conc1, conc2] = await Promise.all([
+        r1Srv.inject({ method: 'POST', url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx1.orderId}/accept-delivery` }),
+        r1Srv.inject({ method: 'POST', url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx1.orderId}/accept-delivery` }),
+      ]);
+      assert.equal(conc1.statusCode, 200);
+      assert.equal(conc2.statusCode, 200);
+      assert.equal(JSON.parse(conc1.body).acceptedAt, JSON.parse(conc2.body).acceptedAt);
+
+      const fx1AcceptEvents = (await db.execute(sql`
+        SELECT event_type FROM order_events
+        WHERE order_id = ${fx1.orderId}::uuid AND event_type = 'DELIVERY_ASSIGNMENT_ACCEPTED'
+      `)).rows;
+      assert.equal(fx1AcceptEvents.length, 1);
+    } finally {
+      await aliceSrv.close();
+      await r1Srv.close();
+      await r2Srv.close();
+      await cookSrv.close();
+    }
+  });
+
+  it('21. order_events enforces multi-ticket single assignment, failed rollback, RLS isolation, and append-only immutability', async () => {
+    const alice = await resolvePrincipal(STAFF.ALICE_BO.auth);
+    const fx = await seedCinemaOrder({ seatNumber: 'E2', multiTicket: true });
+    const fxFail = await seedCinemaOrder({ seatNumber: 'E3' });
+    const aliceSrv = await buildTestServer({ databaseOptions: { db }, fastifyOptions: { logger: false }, testStaffPrincipal: alice });
+
+    try {
+      // Failed assignment (unauthorized cook as recipient) leaves 0 order_events
+      const badHo = await aliceSrv.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fxFail.ticketId1}/handover`,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ receivingStaffId: STAFF.KITCHEN_COOK.id }),
+      });
+      assert.equal(badHo.statusCode, 403);
+      const failEvents = (await db.execute(sql`SELECT id FROM order_events WHERE order_id = ${fxFail.orderId}::uuid`)).rows;
+      assert.equal(failEvents.length, 0);
+
+      // Multi-ticket handover on fx creates exactly ONE DELIVERY_ASSIGNED event in order_events
+      const ho1 = await aliceSrv.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId1}/handover`,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ receivingStaffId: STAFF.RUNNER_1.id }),
+      });
+      assert.equal(ho1.statusCode, 200);
+      const ho2 = await aliceSrv.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId2}/handover`,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ receivingStaffId: STAFF.RUNNER_1.id }),
+      });
+      assert.equal(ho2.statusCode, 200);
+
+      const multiTicketAssignEvents = (await db.execute(sql`
+        SELECT event_type FROM order_events WHERE order_id = ${fx.orderId}::uuid AND event_type = 'DELIVERY_ASSIGNED'
+      `)).rows;
+      assert.equal(multiTicketAssignEvents.length, 1);
+
+      // Manager override creates DELIVERY_MANAGER_OVERRIDE in order_events
+      const ovRes = await aliceSrv.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx.orderId}/deliver`,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ managerOverride: true, overrideReason: 'Runner busy at Screen 2' }),
+      });
+      assert.equal(ovRes.statusCode, 200);
+      const ovEvents = (await db.execute(sql`
+        SELECT event_type, actor_staff_id, notes FROM order_events
+        WHERE order_id = ${fx.orderId}::uuid AND event_type = 'DELIVERY_MANAGER_OVERRIDE'
+      `)).rows;
+      assert.equal(ovEvents.length, 1);
+      assert.equal(ovEvents[0].actor_staff_id, STAFF.ALICE_BO.id);
+      assert.equal(ovEvents[0].notes, 'Runner busy at Screen 2');
+
+      // Cross-tenant RLS isolation under asso_app_user
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL ROLE asso_app_user`);
+        await tx.execute(sql`SELECT set_config('app.current_tenant_id', ${TENANT_B}, true)`);
+
+        const crossRead = await tx.execute(sql`SELECT id FROM order_events WHERE order_id = ${fx.orderId}::uuid`);
+        assert.equal((crossRead.rows || crossRead).length, 0);
+
+        await assert.rejects(
+          async () => {
+            await tx.execute(sql`
+              INSERT INTO order_events (tenant_id, outlet_id, order_id, actor_staff_id, event_type, notes)
+              VALUES (${TENANT_A}::uuid, ${OUTLET_CINEMA}::uuid, ${fx.orderId}::uuid, ${STAFF.ALICE_BO.id}::uuid, 'DELIVERY_ASSIGNED', 'tamper')
+            `);
+          },
+          (err) => Boolean(err),
+        );
+      });
+
+      // Append-only immutability: UPDATE and DELETE denied for asso_app_user and via trigger (SQLSTATE 55000)
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL ROLE asso_app_user`);
+        await tx.execute(sql`SELECT set_config('app.current_tenant_id', ${TENANT_A}, true)`);
+
+        await assert.rejects(
+          async () => {
+            await tx.execute(sql`UPDATE order_events SET notes = 'mutated' WHERE order_id = ${fx.orderId}::uuid`);
+          },
+          (err) => Boolean(err),
+        );
+        await assert.rejects(
+          async () => {
+            await tx.execute(sql`DELETE FROM order_events WHERE order_id = ${fx.orderId}::uuid`);
+          },
+          (err) => Boolean(err),
+        );
+      });
+
+      await assert.rejects(
+        async () => {
+          await db.execute(sql`UPDATE order_events SET notes = 'mutated' WHERE order_id = ${fx.orderId}::uuid`);
+        },
+        (err) => {
+          const pgErr = err?.cause ?? err;
+          return pgErr?.code === '55000' || String(pgErr?.message).includes('append-only');
+        },
+      );
+    } finally {
+      await aliceSrv.close();
     }
   });
 

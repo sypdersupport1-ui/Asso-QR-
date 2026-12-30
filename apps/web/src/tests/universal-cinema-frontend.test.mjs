@@ -284,7 +284,7 @@ describe('Day 2 Universal Cinema QR Frontend Contracts & ApiClient', () => {
 
     assert.ok(trackerSrc.includes('kitchen_handover_completed'));
     assert.ok(staffSrc.includes('Ready for Seat Delivery'));
-    assert.ok(staffSrc.includes('Handed Over to Runner'));
+    assert.ok(staffSrc.includes('Awaiting Acceptance') && staffSrc.includes('Accepted — In Custody'));
     assert.ok(staffSrc.includes('Mark Delivered to Seat'));
     assert.ok(staffSrc.includes('Delivered to Seat ✓'));
   });

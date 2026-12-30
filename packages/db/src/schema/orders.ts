@@ -85,6 +85,7 @@ export const orders = pgTable(
     deliveredAt: timestamp('delivered_at', { withTimezone: true }),
     deliveredByStaffId: uuid('delivered_by_staff_id'),
     assignedDeliveryStaffId: uuid('assigned_delivery_staff_id'),
+    deliveryAssignmentAcceptedAt: timestamp('delivery_assignment_accepted_at', { withTimezone: true }),
     terminalAt: timestamp('terminal_at', { withTimezone: true }),
   },
   (table) => [
@@ -129,6 +130,9 @@ export const orders = pgTable(
     index('idx_orders_assigned_delivery_staff')
       .on(table.tenantId, table.outletId, table.assignedDeliveryStaffId)
       .where(sql`assigned_delivery_staff_id IS NOT NULL`),
+    index('idx_orders_delivery_assignment_pending')
+      .on(table.tenantId, table.outletId, table.assignedDeliveryStaffId)
+      .where(sql`assigned_delivery_staff_id IS NOT NULL AND delivery_assignment_accepted_at IS NULL`),
     check(
       'chk_orders_status_valid',
       sql`status IN ('AwaitingStaffAcceptance', 'AwaitingPayment', 'Released', 'Completed', 'Rejected', 'Expired', 'Cancelled')`,
@@ -262,5 +266,55 @@ export const orderLineModifiers = pgTable(
       sql`${table.selectedQuantity} >= 1 AND ${table.selectedQuantity} <= 20`,
     ),
     check('chk_order_line_modifiers_total_bounds', sql`${table.lineTotalPaiseSnapshot} >= 0`),
+  ],
+);
+
+/**
+ * Order Events table (Append-only, tenant-isolated order-level audit ledger)
+ * Canonical audit store for order and Cinema SeatDelivery lifecycle events.
+ */
+export const orderEvents = pgTable(
+  'order_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id').notNull(),
+    outletId: uuid('outlet_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    actorStaffId: uuid('actor_staff_id').notNull(),
+    eventType: text('event_type').notNull(),
+    recipientStaffId: uuid('recipient_staff_id'),
+    notes: text('notes'),
+    payload: jsonb('payload').notNull().default(sql`'{}'::jsonb`),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.tenantId, table.outletId, table.orderId],
+      foreignColumns: [orders.tenantId, orders.outletId, orders.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.outletId],
+      foreignColumns: [outlets.tenantId, outlets.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.actorStaffId],
+      foreignColumns: [staffUsers.tenantId, staffUsers.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.recipientStaffId],
+      foreignColumns: [staffUsers.tenantId, staffUsers.id],
+    }).onDelete('restrict'),
+    index('idx_order_events_tenant_order_created').on(
+      table.tenantId,
+      table.orderId,
+      table.createdAt,
+    ),
+    index('idx_order_events_tenant_outlet_created').on(
+      table.tenantId,
+      table.outletId,
+      table.createdAt,
+    ),
+    check('chk_order_events_event_type_non_empty', sql`length(btrim(${table.eventType})) > 0`),
+    check('chk_order_events_payload_object', sql`jsonb_typeof(${table.payload}) = 'object'`),
   ],
 );

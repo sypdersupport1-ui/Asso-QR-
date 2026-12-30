@@ -27,9 +27,15 @@ describe('Cinema Delivery Assignment UI Contracts', () => {
   const kdsDisplaySrc = fs.readFileSync(path.join(WEB_SRC, 'components/staff/kds/KdsDisplayView.tsx'), 'utf8');
   const kdsModalSrc = fs.readFileSync(path.join(WEB_SRC, 'components/staff/kds/KdsItemActionModal.tsx'), 'utf8');
 
-  it('1. Displays assigned delivery employee and actual delivering employee attribution in StaffOrderInboxView', () => {
+  it('1. Displays assigned delivery employee, custody state, Accept Handover, and actual delivering employee attribution in StaffOrderInboxView', () => {
+    assert.match(inboxSrc, /data-testid="assigned-deliveries-section"/);
+    assert.match(inboxSrc, /apiClient\.listAssignedDeliveries/);
+    assert.match(inboxSrc, /assignedDeliveries\.map/);
+    assert.match(inboxSrc, /data-testid=\{`accept-handover-btn-\$\{o\.id\}`\}/);
+    assert.match(inboxSrc, /apiClient\.acceptSeatDeliveryHandover/);
+    assert.match(inboxSrc, /Awaiting Acceptance/);
+    assert.match(inboxSrc, /Accepted — In Custody/);
     assert.match(inboxSrc, /data-testid=\{`assigned-delivery-staff-\$\{order\.id\}`\}/);
-    assert.match(inboxSrc, /Assigned Runner:/);
     assert.match(inboxSrc, /data-testid=\{`completed-delivery-attribution-\$\{order\.id\}`\}/);
     assert.match(inboxSrc, /order\.deliveredByStaffName \|\| order\.deliveredByStaffId/);
   });
@@ -65,13 +71,15 @@ describe('Cinema Delivery Assignment UI Contracts', () => {
     );
   });
 
-  it('5. KdsDisplayView & KdsItemActionModal enforce live delivery staff discovery, recipient PIN, and multi-ticket lock', () => {
+  it('5. KdsDisplayView & KdsItemActionModal enforce live delivery staff discovery without recipient PIN and lock multi-ticket selector', () => {
     assert.match(kdsDisplaySrc, /apiClient\s*\.\s*kdsListDeliveryStaff/);
+    assert.match(kdsDisplaySrc, /Assign Delivery Employee/);
     assert.match(kdsDisplaySrc, /data-testid="ticket-handover-delivery-staff-select"/);
-    assert.match(kdsDisplaySrc, /data-testid="ticket-handover-delivery-pin-input"/);
+    assert.doesNotMatch(kdsDisplaySrc, /ticket-handover-delivery-pin-input/);
     assert.match(kdsDisplaySrc, /disabled=\{Boolean\(seatHandoverTicket\.assignedDeliveryStaffId\)\}/);
+    assert.match(kdsModalSrc, /Assign Delivery Employee/);
     assert.match(kdsModalSrc, /data-testid="handover-delivery-staff-select"/);
-    assert.match(kdsModalSrc, /data-testid="handover-delivery-pin-input"/);
+    assert.doesNotMatch(kdsModalSrc, /handover-delivery-pin-input/);
     assert.match(kdsModalSrc, /disabled=\{Boolean\(assignedDeliveryStaffId\)\}/);
   });
 

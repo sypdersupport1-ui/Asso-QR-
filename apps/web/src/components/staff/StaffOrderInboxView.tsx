@@ -70,14 +70,44 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
   const [reassignReason, setReassignReason] = useState<string>('');
   const [overrideOrder, setOverrideOrder] = useState<StaffOrderResponse | null>(null);
   const [overrideReason, setOverrideReason] = useState<string>('');
+  const [assignedDeliveries, setAssignedDeliveries] = useState<
+    Array<{
+      id: string;
+      outletId: string;
+      dailyOrderNumber: string | null;
+      screenId: string | null;
+      screenLabel: string | null;
+      seatNumber: string | null;
+      fulfillmentMode: 'SeatDelivery';
+      status: string;
+      kitchenHandoverCompleted: boolean;
+      assignedDeliveryStaffId: string;
+      deliveryAssignmentAcceptedAt: string | null;
+      createdAt: string;
+      releasedAt: string | null;
+      items: Array<{
+        itemId: string;
+        itemName: string;
+        quantity: number;
+        notes: string | null;
+        modifiersSnapshot: unknown[];
+      }>;
+    }>
+  >([]);
 
   const fetchOrders = useCallback(async () => {
     try {
       setLoading(true);
       setErrorMsg(null);
       const options = filter === 'ALL' ? {} : { status: filter };
-      const res = await apiClient.listStaffOrders(outletId, options, staffSessionToken);
+      const [res, assignedRes] = await Promise.all([
+        apiClient.listStaffOrders(outletId, options, staffSessionToken),
+        typeof apiClient.listAssignedDeliveries === 'function'
+          ? apiClient.listAssignedDeliveries(outletId, staffSessionToken).catch(() => ({ deliveries: [] }))
+          : Promise.resolve({ deliveries: [] }),
+      ]);
       setOrders(res.orders);
+      setAssignedDeliveries(assignedRes.deliveries || []);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to load staff orders.';
       setErrorMsg(msg);
@@ -146,14 +176,52 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
     }
   };
 
-  const handleDeliverSeatOrder = async (order: StaffOrderResponse) => {
+  const handleAcceptDeliveryHandover = async (order: {
+    id: string;
+    outletId: string;
+    dailyOrderNumber?: string | null;
+    screenLabel?: string | null;
+    seatNumber?: string | null;
+  }) => {
+    setActionLoading(true);
+    setStatusMsg(null);
+    setErrorMsg(null);
+    try {
+      await apiClient.acceptSeatDeliveryHandover(
+        order.outletId || outletId,
+        order.id,
+        staffSessionToken,
+      );
+      setStatusMsg(
+        `Handover accepted — Order ${order.dailyOrderNumber || order.id.slice(0, 8)} is now in your custody for ${order.screenLabel || 'Screen'} ${order.seatNumber || ''}.`,
+      );
+      void fetchOrders();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to accept delivery handover.';
+      setErrorMsg(msg);
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleDeliverSeatOrder = async (
+    order: {
+      id: string;
+      outletId: string;
+      dailyOrderNumber?: string | null;
+      screenLabel?: string | null;
+      seatNumber?: string | null;
+      assignedDeliveryStaffId?: string | null;
+    },
+  ) => {
     if (
       isDeliveryManager &&
       order.assignedDeliveryStaffId &&
       staffUserId &&
-      order.assignedDeliveryStaffId !== staffUserId
+      order.assignedDeliveryStaffId !== staffUserId &&
+      'totalPaise' in order
     ) {
-      setOverrideOrder(order);
+      setOverrideOrder(order as StaffOrderResponse);
       setOverrideReason('');
       return;
     }
@@ -371,6 +439,100 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* ── Assigned Cinema Deliveries (Server-Filtered Delivery Employee Custody Section) ── */}
+      {(() => {
+        if (assignedDeliveries.length === 0) return null;
+        return (
+          <section
+            data-testid="assigned-deliveries-section"
+            style={{
+              backgroundColor: '#EEF2FF',
+              border: '1px solid #C7D2FE',
+              borderRadius: '10px',
+              padding: '14px 16px',
+              marginBottom: '16px',
+            }}
+          >
+            <h2 style={{ margin: '0 0 10px 0', fontSize: '14px', fontWeight: 700, color: '#312E81' }}>
+              My Assigned Cinema Deliveries ({assignedDeliveries.length})
+            </h2>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {assignedDeliveries.map((o) => {
+                const isAccepted = Boolean(o.deliveryAssignmentAcceptedAt);
+                return (
+                  <div
+                    key={o.id}
+                    data-testid={`assigned-delivery-card-${o.id}`}
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      border: '1px solid #E2E8F0',
+                      borderRadius: '8px',
+                      padding: '10px 12px',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '8px',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: '13px', fontWeight: 700, color: '#0F172A' }}>
+                        {o.dailyOrderNumber || `#${o.id.slice(0, 8)}`} • {o.screenLabel || 'Screen'} • Seat {o.seatNumber || '—'}
+                      </div>
+                      <div style={{ fontSize: '12px', color: '#475569' }}>
+                        {o.items.map((it) => `${it.quantity}× ${it.itemName}`).join(', ')} •{' '}
+                        <strong>{isAccepted ? 'Accepted — In Custody' : 'Assigned — Awaiting Acceptance'}</strong>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      {!isAccepted ? (
+                        <button
+                          type="button"
+                          data-testid={`accept-handover-btn-${o.id}`}
+                          disabled={actionLoading}
+                          onClick={() => { void handleAcceptDeliveryHandover(o); }}
+                          style={{
+                            backgroundColor: '#4F46E5',
+                            color: '#FFFFFF',
+                            border: 'none',
+                            borderRadius: '6px',
+                            padding: '6px 12px',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Accept Handover
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid={`assigned-deliver-btn-${o.id}`}
+                          disabled={actionLoading}
+                          onClick={() => { void handleDeliverSeatOrder(o); }}
+                          style={{
+                            backgroundColor: '#059669',
+                            color: '#FFFFFF',
+                            border: 'none',
+                            borderRadius: '6px',
+                            padding: '6px 12px',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Mark Delivered to Seat
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* ── Status Messages ── */}
       {statusMsg && (
@@ -755,27 +917,57 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
                             style={{ fontSize: '12px', color: '#B45309', fontWeight: 700 }}
                           >
                             {order.assignedDeliveryStaffName || order.assignedDeliveryStaffId
-                              ? `Assigned Runner: ${order.assignedDeliveryStaffName || order.assignedDeliveryStaffId}`
-                              : 'Handed Over to Runner'}
+                              ? `Assigned to ${order.assignedDeliveryStaffName || order.assignedDeliveryStaffId} — ${
+                                  order.deliveryAssignmentAcceptedAt ? 'Accepted — In Custody' : 'Awaiting Acceptance'
+                                }`
+                              : 'Handed Over — Unassigned'}
                           </span>
-                          <button
-                            type="button"
-                            data-testid={`deliver-seat-order-${order.id}`}
-                            onClick={() => handleDeliverSeatOrder(order)}
-                            disabled={actionLoading}
-                            style={{
-                              backgroundColor: '#059669',
-                              color: '#FFFFFF',
-                              border: 'none',
-                              borderRadius: '6px',
-                              padding: '6px 12px',
-                              fontSize: '12px',
-                              fontWeight: 700,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            Mark Delivered to Seat
-                          </button>
+                          {order.assignedDeliveryStaffId &&
+                            staffUserId &&
+                            order.assignedDeliveryStaffId === staffUserId &&
+                            !order.deliveryAssignmentAcceptedAt && (
+                              <button
+                                type="button"
+                                data-testid={`accept-handover-inline-${order.id}`}
+                                onClick={() => { void handleAcceptDeliveryHandover(order); }}
+                                disabled={actionLoading}
+                                style={{
+                                  backgroundColor: '#4F46E5',
+                                  color: '#FFFFFF',
+                                  border: 'none',
+                                  borderRadius: '6px',
+                                  padding: '6px 12px',
+                                  fontSize: '12px',
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Accept Handover
+                              </button>
+                            )}
+                          {(!order.assignedDeliveryStaffId ||
+                            (staffUserId &&
+                              order.assignedDeliveryStaffId === staffUserId &&
+                              Boolean(order.deliveryAssignmentAcceptedAt))) && (
+                            <button
+                              type="button"
+                              data-testid={`deliver-seat-order-${order.id}`}
+                              onClick={() => handleDeliverSeatOrder(order)}
+                              disabled={actionLoading}
+                              style={{
+                                backgroundColor: '#059669',
+                                color: '#FFFFFF',
+                                border: 'none',
+                                borderRadius: '6px',
+                                padding: '6px 12px',
+                                fontSize: '12px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Mark Delivered to Seat
+                            </button>
+                          )}
                           {isDeliveryManager && (
                             <>
                               <button

@@ -246,6 +246,20 @@
       "when": 1793830000000,
       "tag": "0034_cinema_delivery_staff_assignment",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1793840000000,
+      "tag": "0035_cinema_delivery_acceptance_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1793850000000,
+      "tag": "0036_order_events",
+      "breakpoints": true
     }
   ]
 }

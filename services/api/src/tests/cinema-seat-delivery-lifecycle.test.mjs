@@ -360,14 +360,20 @@ describe('Cinema SeatDelivery Lifecycle (Handover vs. Seat Delivery)', () => {
 
     const server = await buildTestServer({ databaseOptions: { db }, fastifyOptions: { logger: false }, testStaffPrincipal: alice });
     try {
-      // Handover A only
+      // Handover A only -> Alice accepts delivery -> Deliver A
       const hoA = await server.inject({
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fxA.ticketId}/handover`,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ receivingStaffId: STAFF.ALICE_BO.id, receivingStaffPin: '1234' }),
+        body: JSON.stringify({ receivingStaffId: STAFF.ALICE_BO.id }),
       });
       assert.equal(hoA.statusCode, 200);
+
+      const accA = await server.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fxA.orderId}/accept-delivery`,
+      });
+      assert.equal(accA.statusCode, 200);
 
       // Deliver A
       const delA1 = await server.inject({
@@ -532,9 +538,15 @@ describe('Cinema SeatDelivery Lifecycle (Handover vs. Seat Delivery)', () => {
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId}/handover`,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ receivingStaffId: STAFF.ALICE_BO.id, receivingStaffPin: '1234' }),
+        body: JSON.stringify({ receivingStaffId: STAFF.ALICE_BO.id }),
       });
       assert.equal(hoRes.statusCode, 200);
+
+      const accRes = await server.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx.orderId}/accept-delivery`,
+      });
+      assert.equal(accRes.statusCode, 200);
 
       // Undelivered: delivered_at must be null, delivered_by_staff_id not exposed
       const preTrackRes = await server.inject({
@@ -590,18 +602,29 @@ describe('Cinema SeatDelivery Lifecycle (Handover vs. Seat Delivery)', () => {
       seatNumber: 'H1',
     });
 
-    // Handover via Alice BO
+    // Handover via Alice BO -> Cashier Cinema accepts custody
     const aliceServer = await buildTestServer({ databaseOptions: { db }, fastifyOptions: { logger: false }, testStaffPrincipal: alice });
     try {
       const hoRes = await aliceServer.inject({
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId}/handover`,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ receivingStaffId: STAFF.CASHIER_CINEMA.id, receivingStaffPin: '1234' }),
+        body: JSON.stringify({ receivingStaffId: STAFF.CASHIER_CINEMA.id }),
       });
       assert.equal(hoRes.statusCode, 200);
     } finally {
       await aliceServer.close();
+    }
+
+    const cinCashierAccSrv = await buildTestServer({ databaseOptions: { db }, fastifyOptions: { logger: false }, testStaffPrincipal: cashierCinema });
+    try {
+      const accRes = await cinCashierAccSrv.inject({
+        method: 'POST',
+        url: `/staff/v1/outlets/${OUTLET_CINEMA}/orders/${fx.orderId}/accept-delivery`,
+      });
+      assert.equal(accRes.statusCode, 200);
+    } finally {
+      await cinCashierAccSrv.close();
     }
 
     // Negative boundary checks before delivery succeeds

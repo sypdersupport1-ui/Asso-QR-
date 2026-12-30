@@ -1020,6 +1020,7 @@ export interface KitchenTicketView {
   seatNumber?: string | null;
   fulfillmentMode?: string | null;
   assignedDeliveryStaffId?: string | null;
+  deliveryAssignmentAcceptedAt?: string | null;
   items: KitchenTicketItemView[];
   createdAt: string;
   updatedAt: string;

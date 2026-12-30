@@ -53,6 +53,7 @@ export interface KdsTicket {
   seatNumber?: string | null;
   fulfillmentMode?: string | null;
   assignedDeliveryStaffId?: string | null;
+  deliveryAssignmentAcceptedAt?: string | null;
   isRush?: boolean;
   status: 'New' | 'Preparing' | 'Ready' | 'HandedOver' | 'Cancelled';
   createdAt: string;
@@ -126,13 +127,13 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
     ticketId: string;
     fulfillmentMode?: string | null | undefined;
     assignedDeliveryStaffId?: string | null | undefined;
+    deliveryAssignmentAcceptedAt?: string | null | undefined;
     item: KdsItemData;
   } | null>(null);
 
-  // Whole-ticket SeatDelivery handover modal state
+  // Whole-ticket SeatDelivery assignment modal state (no recipient PIN required)
   const [seatHandoverTicket, setSeatHandoverTicket] = useState<KdsTicket | null>(null);
   const [seatReceivingStaffId, setSeatReceivingStaffId] = useState<string>('');
-  const [seatReceivingPin, setSeatReceivingPin] = useState<string>('');
   const [seatHandoverSubmitting, setSeatHandoverSubmitting] = useState<boolean>(false);
 
   // Fetch outlet-scoped eligible delivery staff in live mode (supports HttpOnly cookie bridge via credentials: 'include')
@@ -298,12 +299,11 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
     }
   };
 
-  // Quick Expediter Handover for entire ticket
+  // Quick Expediter Handover / Delivery Assignment for entire ticket
   const handleQuickTicketHandover = async (ticket: KdsTicket) => {
     if (ticket.fulfillmentMode === 'SeatDelivery') {
       setSeatHandoverTicket(ticket);
       setSeatReceivingStaffId(ticket.assignedDeliveryStaffId || effectiveAvailableStaff[0]?.id || '');
-      setSeatReceivingPin('');
       return;
     }
     try {
@@ -321,8 +321,8 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
 
   const handleConfirmSeatTicketHandover = async () => {
     if (!seatHandoverTicket) return;
-    if (!seatReceivingStaffId || !seatReceivingPin.trim()) {
-      setErrorMsg('Delivery employee selection and recipient PIN acknowledgement are required.');
+    if (!seatReceivingStaffId) {
+      setErrorMsg('Eligible delivery employee selection is required.');
       return;
     }
     try {
@@ -332,13 +332,12 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
         outletId,
         seatHandoverTicket.id,
         { deviceToken, staffToken: staffSessionToken },
-        { receivingStaffId: seatReceivingStaffId, receivingStaffPin: seatReceivingPin.trim() },
+        { receivingStaffId: seatReceivingStaffId },
       );
       setSeatHandoverTicket(null);
-      setSeatReceivingPin('');
       void fetchTickets();
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'SeatDelivery handover failed.';
+      const msg = err instanceof Error ? err.message : 'SeatDelivery assignment failed.';
       setErrorMsg(msg);
     } finally {
       setSeatHandoverSubmitting(false);
@@ -764,6 +763,7 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
                                   ticketId: ticket.id,
                                   fulfillmentMode: ticket.fulfillmentMode,
                                   assignedDeliveryStaffId: ticket.assignedDeliveryStaffId,
+                                  deliveryAssignmentAcceptedAt: ticket.deliveryAssignmentAcceptedAt,
                                   item,
                                 });
                               }}
@@ -855,6 +855,7 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
           item={selectedItemAction.item}
           fulfillmentMode={selectedItemAction.fulfillmentMode}
           assignedDeliveryStaffId={selectedItemAction.assignedDeliveryStaffId}
+          deliveryAssignmentAcceptedAt={selectedItemAction.deliveryAssignmentAcceptedAt}
           deliveryStaff={effectiveAvailableStaff}
           deviceToken={deviceToken}
           staffSessionToken={staffSessionToken}
@@ -868,11 +869,12 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
         />
       )}
 
-      {/* ── SeatDelivery Whole-Ticket Handover Modal ──────────────────────── */}
+      {/* ── SeatDelivery Whole-Ticket Delivery Assignment Modal (No PIN) ────── */}
       {seatHandoverTicket && (
         <div
           role="dialog"
           aria-modal="true"
+          data-testid="assign-delivery-modal"
           style={{
             position: 'fixed',
             inset: 0,
@@ -886,14 +888,14 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
         >
           <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '12px', padding: '20px', maxWidth: '420px', width: '100%' }}>
             <h3 style={{ margin: '0 0 8px 0', fontSize: '16px', fontWeight: 700, color: '#f8fafc' }}>
-              SeatDelivery Handover Acknowledgement
+              Assign Delivery Employee
             </h3>
             <p style={{ margin: '0 0 14px 0', fontSize: '12px', color: '#94a3b8' }}>
               {seatHandoverTicket.screenLabel || 'Screen'} • Seat {seatHandoverTicket.seatNumber || '—'}
             </p>
-            <div style={{ marginBottom: '12px' }}>
+            <div style={{ marginBottom: '16px' }}>
               <label style={{ display: 'block', fontSize: '12px', color: '#cbd5e1', marginBottom: '4px' }}>
-                Receiving Delivery Employee
+                Eligible Delivery Employee
               </label>
               <select
                 value={seatReceivingStaffId}
@@ -910,20 +912,6 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
                 ))}
               </select>
             </div>
-            <div style={{ marginBottom: '16px' }}>
-              <label style={{ display: 'block', fontSize: '12px', color: '#cbd5e1', marginBottom: '4px' }}>
-                Recipient Staff PIN
-              </label>
-              <input
-                type="password"
-                inputMode="numeric"
-                value={seatReceivingPin}
-                onChange={(e) => { setSeatReceivingPin(e.target.value); }}
-                placeholder="Enter recipient 4-6 digit PIN"
-                data-testid="ticket-handover-delivery-pin-input"
-                style={{ width: '100%', padding: '10px', background: '#1e293b', color: '#f8fafc', border: '1px solid #334155', borderRadius: '6px' }}
-              />
-            </div>
             <div style={{ display: 'flex', gap: '8px' }}>
               <button
                 type="button"
@@ -939,7 +927,7 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
                 onClick={() => { void handleConfirmSeatTicketHandover(); }}
                 style={{ flex: 1, padding: '10px', background: '#059669', color: '#ffffff', border: 'none', borderRadius: '6px', fontWeight: 700, cursor: 'pointer' }}
               >
-                {seatHandoverSubmitting ? 'Handing over...' : 'Confirm Handover'}
+                {seatHandoverSubmitting ? 'Assigning...' : 'Confirm Assignment'}
               </button>
             </div>
           </div>

@@ -1735,9 +1735,9 @@ export async function listOutletDeliveryStaffOperation(
 }
 
 /**
- * Validates and locks SeatDelivery recipient acknowledgement during KDS handover.
- * Ensures recipient is active, outlet-assigned, role-authorized, PIN-verified, and
- * consistent with orders.assigned_delivery_staff_id across multiple tickets.
+ * Validates and assigns a SeatDelivery recipient during KDS handover without requiring
+ * the recipient's PIN. Manager assignment does NOT imply acceptance; the assigned runner
+ * must independently accept custody via their own authenticated session.
  */
 async function processSeatDeliveryHandoverRecipient(
   tx: any,
@@ -1751,9 +1751,10 @@ async function processSeatDeliveryHandoverRecipient(
   },
 ): Promise<{
   isSeatDelivery: boolean;
+  isFirstAssignment: boolean;
   recipientMetadata: Record<string, unknown> | null;
 }> {
-  const { tenantId, outletId, orderId, actorStaffId, receivingStaffId, receivingStaffPin } = params;
+  const { tenantId, outletId, orderId, actorStaffId, receivingStaffId } = params;
 
   const colRes: any = await tx.execute(sql`
     SELECT
@@ -1782,25 +1783,32 @@ async function processSeatDeliveryHandoverRecipient(
   }
 
   if (!hasFulfillmentMode || order.fulfillment_mode !== 'SeatDelivery') {
-    return { isSeatDelivery: false, recipientMetadata: null };
+    return { isSeatDelivery: false, isFirstAssignment: false, recipientMetadata: null };
   }
 
   const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  if (!receivingStaffId || !uuidRegex.test(receivingStaffId) || !receivingStaffPin || !receivingStaffPin.trim()) {
+  if (!receivingStaffId || !uuidRegex.test(receivingStaffId)) {
     throw new DomainError(
       'receiving_staff_required',
-      'Delivery employee selection and PIN acknowledgement are required for SeatDelivery handover',
+      'Eligible delivery employee selection is required for SeatDelivery handover',
       400,
     );
   }
 
-  const pinOutcome = await verifyStaffOperatorPinOperation(
-    tx,
-    tenantId,
-    receivingStaffId,
-    receivingStaffPin.trim(),
-    true,
-  );
+  const staffRes: any = await tx.execute(sql`
+    SELECT id, name, role, is_active
+    FROM staff_users
+    WHERE tenant_id = ${tenantId}::uuid
+      AND id = ${receivingStaffId}::uuid
+    LIMIT 1
+  `);
+  const staffRow = (staffRes.rows || staffRes)[0];
+  if (!staffRow) {
+    throw new DomainError('staff_user_not_found', 'Selected delivery employee not found', 404);
+  }
+  if (!staffRow.is_active) {
+    throw new DomainError('staff_user_inactive', 'Selected delivery employee account is inactive', 403);
+  }
 
   const outletAssignRes: any = await tx.execute(sql`
     SELECT 1 FROM staff_outlet_assignments
@@ -1812,7 +1820,7 @@ async function processSeatDeliveryHandoverRecipient(
   if ((outletAssignRes.rows || outletAssignRes).length === 0) {
     throw new DomainError(
       'outlet_access_denied',
-      'Receiving delivery employee is not assigned to this outlet',
+      'Selected delivery employee is not assigned to this outlet',
       403,
     );
   }
@@ -1822,16 +1830,18 @@ async function processSeatDeliveryHandoverRecipient(
     tenantId,
     outletId,
     receivingStaffId,
-    String(pinOutcome.staffRole ?? ''),
+    String(staffRow.role ?? ''),
   );
   if (!roleCheck.authorized) {
     throw new DomainError(
       'seat_delivery_unauthorized',
-      'Receiving employee does not hold an authorized role for Cinema SeatDelivery',
+      'Selected employee does not hold seat_delivery.receive permission for Cinema SeatDelivery',
       403,
     );
   }
 
+  const assignedAt = new Date().toISOString();
+  let isFirstAssignment = false;
   if (hasAssignedDeliveryCol) {
     if (order.assigned_delivery_staff_id && order.assigned_delivery_staff_id !== receivingStaffId) {
       throw new DomainError(
@@ -1842,26 +1852,57 @@ async function processSeatDeliveryHandoverRecipient(
     }
 
     if (!order.assigned_delivery_staff_id) {
-      await tx.execute(sql`
+      const assignUpdRes: any = await tx.execute(sql`
         UPDATE orders
         SET assigned_delivery_staff_id = ${receivingStaffId}::uuid
         WHERE tenant_id = ${tenantId}::uuid
           AND outlet_id = ${outletId}::uuid
           AND id = ${orderId}::uuid
+          AND assigned_delivery_staff_id IS NULL
+        RETURNING assigned_delivery_staff_id
       `);
+      isFirstAssignment = (assignUpdRes.rows || assignUpdRes).length > 0;
+      if (isFirstAssignment) {
+        await tx.execute(sql`
+          INSERT INTO "order_events" (
+            "tenant_id", "outlet_id", "order_id",
+            "actor_staff_id", "event_type", "recipient_staff_id",
+            "notes", "payload", "created_at"
+          ) VALUES (
+            ${tenantId}::uuid, ${outletId}::uuid, ${orderId}::uuid,
+            ${actorStaffId}::uuid, 'DELIVERY_ASSIGNED', ${receivingStaffId}::uuid,
+            'Cinema SeatDelivery order assigned to delivery employee',
+            ${JSON.stringify({
+              orderId,
+              outletId,
+              actorStaffId,
+              assignedDeliveryStaffId: receivingStaffId,
+              receivingStaffName: staffRow.name ?? null,
+              receivingStaffRole: roleCheck.roles[0] ?? staffRow.role ?? null,
+              assignmentState: 'AWAITING_ACCEPTANCE',
+              assignedAt,
+            })}::jsonb,
+            clock_timestamp()
+          )
+        `);
+      }
     }
   }
 
   return {
     isSeatDelivery: true,
+    isFirstAssignment,
     recipientMetadata: {
       orderId,
+      outletId,
+      assignedByStaffId: actorStaffId,
       handoverActorStaffId: actorStaffId,
-      receivingStaffId: pinOutcome.staffUserId,
-      receivingStaffName: pinOutcome.staffName ?? null,
-      receivingStaffRole: roleCheck.roles[0] ?? pinOutcome.staffRole ?? null,
-      acknowledgementMethod: 'STAFF_OPERATOR_PIN',
-      acknowledgedAt: new Date().toISOString(),
+      receivingStaffId: staffRow.id,
+      assignedDeliveryStaffId: staffRow.id,
+      receivingStaffName: staffRow.name ?? null,
+      receivingStaffRole: roleCheck.roles[0] ?? staffRow.role ?? null,
+      assignmentState: 'AWAITING_ACCEPTANCE',
+      assignedAt,
     },
   };
 }
@@ -2384,23 +2425,26 @@ export async function getKitchenTicketByIdAtomic(
   const cinemaColRes: any = await tx.execute(sql`
     SELECT
       COUNT(*) FILTER (WHERE attname IN ('screen_label', 'seat_number', 'fulfillment_mode'))::int AS cinema_cnt,
-      COUNT(*) FILTER (WHERE attname = 'assigned_delivery_staff_id')::int AS assigned_cnt
+      COUNT(*) FILTER (WHERE attname = 'assigned_delivery_staff_id')::int AS assigned_cnt,
+      COUNT(*) FILTER (WHERE attname = 'delivery_assignment_accepted_at')::int AS accepted_cnt
     FROM pg_attribute
     WHERE attrelid = 'orders'::regclass
-      AND attname IN ('screen_label', 'seat_number', 'fulfillment_mode', 'assigned_delivery_staff_id')
+      AND attname IN ('screen_label', 'seat_number', 'fulfillment_mode', 'assigned_delivery_staff_id', 'delivery_assignment_accepted_at')
       AND NOT attisdropped
   `);
   const colFlags = (cinemaColRes.rows || cinemaColRes)[0];
   const hasCinemaCols = Number(colFlags?.cinema_cnt ?? 0) === 3;
   const hasAssignedDeliveryCol = Number(colFlags?.assigned_cnt ?? 0) === 1;
+  const hasAcceptedAtCol = Number(colFlags?.accepted_cnt ?? 0) === 1;
 
   const ticketRes: any = await tx.execute(sql`
     SELECT kt.*, ks.station_name, ks.station_code
       ${hasCinemaCols ? sql`, o.screen_label, o.seat_number, o.fulfillment_mode` : sql``}
       ${hasAssignedDeliveryCol ? sql`, o.assigned_delivery_staff_id` : sql``}
+      ${hasAcceptedAtCol ? sql`, o.delivery_assignment_accepted_at` : sql``}
     FROM kitchen_tickets kt
     JOIN kitchen_stations ks ON ks.id = kt.station_id
-    ${hasCinemaCols || hasAssignedDeliveryCol ? sql`LEFT JOIN orders o ON o.tenant_id = kt.tenant_id AND o.id = kt.order_id` : sql``}
+    ${hasCinemaCols || hasAssignedDeliveryCol || hasAcceptedAtCol ? sql`LEFT JOIN orders o ON o.tenant_id = kt.tenant_id AND o.id = kt.order_id` : sql``}
     WHERE kt.tenant_id = ${tenantId}::uuid
       AND kt.outlet_id = ${outletId}::uuid
       AND kt.id = ${ticketId}::uuid
@@ -2439,6 +2483,9 @@ export async function getKitchenTicketByIdAtomic(
     seatNumber: ticket.seat_number ?? null,
     fulfillmentMode: ticket.fulfillment_mode ?? null,
     assignedDeliveryStaffId: ticket.assigned_delivery_staff_id ?? null,
+    deliveryAssignmentAcceptedAt: ticket.delivery_assignment_accepted_at
+      ? new Date(ticket.delivery_assignment_accepted_at).toISOString()
+      : null,
     items: items.map((i: any) => ({
       id: i.id,
       tenantId: i.tenant_id,
@@ -2482,23 +2529,26 @@ export async function listKitchenTicketsOperation(
   const cinemaColRes: any = await tx.execute(sql`
     SELECT
       COUNT(*) FILTER (WHERE attname IN ('screen_label', 'seat_number', 'fulfillment_mode'))::int AS cinema_cnt,
-      COUNT(*) FILTER (WHERE attname = 'assigned_delivery_staff_id')::int AS assigned_cnt
+      COUNT(*) FILTER (WHERE attname = 'assigned_delivery_staff_id')::int AS assigned_cnt,
+      COUNT(*) FILTER (WHERE attname = 'delivery_assignment_accepted_at')::int AS accepted_cnt
     FROM pg_attribute
     WHERE attrelid = 'orders'::regclass
-      AND attname IN ('screen_label', 'seat_number', 'fulfillment_mode', 'assigned_delivery_staff_id')
+      AND attname IN ('screen_label', 'seat_number', 'fulfillment_mode', 'assigned_delivery_staff_id', 'delivery_assignment_accepted_at')
       AND NOT attisdropped
   `);
   const colFlags = (cinemaColRes.rows || cinemaColRes)[0];
   const hasCinemaCols = Number(colFlags?.cinema_cnt ?? 0) === 3;
   const hasAssignedDeliveryCol = Number(colFlags?.assigned_cnt ?? 0) === 1;
+  const hasAcceptedAtCol = Number(colFlags?.accepted_cnt ?? 0) === 1;
 
   const ticketsRes: any = await tx.execute(sql`
     SELECT kt.*, ks.station_name, ks.station_code
       ${hasCinemaCols ? sql`, o.screen_label, o.seat_number, o.fulfillment_mode` : sql``}
       ${hasAssignedDeliveryCol ? sql`, o.assigned_delivery_staff_id` : sql``}
+      ${hasAcceptedAtCol ? sql`, o.delivery_assignment_accepted_at` : sql``}
     FROM kitchen_tickets kt
     JOIN kitchen_stations ks ON ks.id = kt.station_id
-    ${hasCinemaCols || hasAssignedDeliveryCol ? sql`LEFT JOIN orders o ON o.tenant_id = kt.tenant_id AND o.id = kt.order_id` : sql``}
+    ${hasCinemaCols || hasAssignedDeliveryCol || hasAcceptedAtCol ? sql`LEFT JOIN orders o ON o.tenant_id = kt.tenant_id AND o.id = kt.order_id` : sql``}
     WHERE kt.tenant_id = ${principal.tenantId}::uuid
       AND kt.outlet_id = ${outletId}::uuid
       ${stationId ? sql`AND kt.station_id = ${stationId}::uuid` : sql``}
@@ -2568,6 +2618,9 @@ export async function listKitchenTicketsOperation(
     seatNumber: t.seat_number ?? null,
     fulfillmentMode: t.fulfillment_mode ?? null,
     assignedDeliveryStaffId: t.assigned_delivery_staff_id ?? null,
+    deliveryAssignmentAcceptedAt: t.delivery_assignment_accepted_at
+      ? new Date(t.delivery_assignment_accepted_at).toISOString()
+      : null,
     items: itemsByTicket.get(t.id) || [],
     createdAt: t.created_at?.toISOString?.() || String(t.created_at),
     updatedAt: t.updated_at?.toISOString?.() || String(t.updated_at),

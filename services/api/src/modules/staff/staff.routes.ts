@@ -5,7 +5,9 @@ import { kdsRoutes } from './kds.routes.ts';
 import { adminRoutes } from './admin.routes.ts';
 import {
   listStaffOrders,
+  listAssignedDeliveriesOperation,
   acceptStaffOrderAtomic,
+  acceptSeatDeliveryHandoverOperation,
   cancelStaffOrderOperation,
   deliverSeatOrderOperation,
   reassignSeatDeliveryStaffOperation,
@@ -302,6 +304,33 @@ export const staffRoutes: FastifyPluginAsync = async (fastify) => {
   );
 
   /**
+   * GET /staff/v1/outlets/:outletId/assigned-deliveries
+   * Lists Cinema SeatDelivery orders assigned strictly to the authenticated StaffPrincipal.
+   */
+  fastify.get(
+    '/outlets/:outletId/assigned-deliveries',
+    async (
+      request: FastifyRequest<{
+        Params: { outletId: string };
+      }>,
+      reply: FastifyReply,
+    ) => {
+      const principal = request.staffPrincipal!;
+      const { outletId } = request.params;
+
+      const deliveries = await fastify.withStaffTenantTransaction(
+        principal,
+        async (tx) => {
+          return await listAssignedDeliveriesOperation(tx, principal, outletId);
+        },
+        { targetOutletId: outletId },
+      );
+
+      return reply.status(200).send({ deliveries });
+    },
+  );
+
+  /**
    * POST /staff/v1/orders/{id}/accept
    * Accepts a pending order and performs atomic release transition.
    * CLASSIFICATION: qualifying_user_action (deliberate staff operation; refreshes idle clock).
@@ -352,6 +381,34 @@ export const staffRoutes: FastifyPluginAsync = async (fastify) => {
             managerOverride: request.body?.managerOverride,
             overrideReason: request.body?.overrideReason,
           });
+        },
+        { targetOutletId: outletId },
+      );
+
+      return reply.status(200).send(result);
+    },
+  );
+
+  /**
+   * POST /staff/v1/outlets/:outletId/orders/:orderId/accept-delivery
+   * Independent recipient acceptance of an assigned Cinema SeatDelivery handover.
+   */
+  fastify.post(
+    '/outlets/:outletId/orders/:orderId/accept-delivery',
+    { config: { activityType: 'qualifying_user_action' } },
+    async (
+      request: FastifyRequest<{
+        Params: { outletId: string; orderId: string };
+      }>,
+      reply: FastifyReply,
+    ) => {
+      const principal = request.staffPrincipal!;
+      const { outletId, orderId } = request.params;
+
+      const result = await fastify.withStaffTenantTransaction(
+        principal,
+        async (tx) => {
+          return await acceptSeatDeliveryHandoverOperation(tx, principal, outletId, orderId);
         },
         { targetOutletId: outletId },
       );

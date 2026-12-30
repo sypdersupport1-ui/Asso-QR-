@@ -25,7 +25,7 @@ import Fastify from 'fastify';
 import { customerRoutes } from '../modules/customer/customer.routes.ts';
 import { adminRoutes } from '../modules/staff/admin.routes.ts';
 import { registerErrorHandler } from '../plugins/error-handler.ts';
-import { listStaffOrders, acceptStaffOrderAtomic, deliverSeatOrderOperation } from '../domain/staff-order-service.ts';
+import { listStaffOrders, acceptStaffOrderAtomic, acceptSeatDeliveryHandoverOperation, deliverSeatOrderOperation } from '../domain/staff-order-service.ts';
 import { updateOutletOperation } from '../domain/admin-service.ts';
 import { recordPaymentOperation, calculateBillFinancialSummary } from '../domain/payment-service.ts';
 import { settleBillOperation } from '../domain/settlement-service.ts';
@@ -906,6 +906,7 @@ describe('Universal Cinema QR Ordering (Migration 0031 & E2E Flow)', () => {
           receivingStaffPin: '1234',
           actorRole: 'Manager',
         });
+        await acceptSeatDeliveryHandoverOperation(tx, STAFF_PRINCIPAL, OUTLET_CINEMA_ACTIVE, orderAId);
         await deliverSeatOrderOperation(tx, STAFF_PRINCIPAL, OUTLET_CINEMA_ACTIVE, orderAId);
         await recordPaymentOperation(tx, STAFF_PRINCIPAL, {
           billId: accA.bill.id,
