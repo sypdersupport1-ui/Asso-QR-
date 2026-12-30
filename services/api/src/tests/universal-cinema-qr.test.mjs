@@ -155,6 +155,9 @@ describe('Universal Cinema QR Ordering (Migration 0031 & E2E Flow)', () => {
         ('${TENANT_CINEMA}', '${STAFF_ID}', '${OUTLET_CINEMA_ACTIVE}'),
         ('${TENANT_CINEMA}', '${STAFF_ID}', '${OUTLET_RESTAURANT}');
 
+      INSERT INTO staff_operator_credentials (tenant_id, staff_user_id, pin_hash, pin_salt) VALUES
+        ('${TENANT_CINEMA}', '${STAFF_ID}', '${crypto.scryptSync('1234', 'qr-test-salt', 64).toString('hex')}', 'qr-test-salt');
+
       INSERT INTO staff_sessions (id, tenant_id, staff_user_id, provider_session_id, authenticated_at, last_activity_at, absolute_expires_at) VALUES
         ('94800000-0000-4000-8000-000000000001', '${TENANT_CINEMA}', '${STAFF_ID}', 'prov-sess-cinema-1', NOW(), NOW(), NOW() + INTERVAL '12 hours');
 
@@ -169,6 +172,18 @@ describe('Universal Cinema QR Ordering (Migration 0031 & E2E Flow)', () => {
     await adminDb.transaction(async (tx) => {
       await tx.execute(sql`SELECT set_config('app.current_tenant_id', ${TENANT_CINEMA}, true)`);
       await provisionDefaultFinanceRolePermissions(tx, TENANT_CINEMA);
+      await tx.execute(sql`
+        INSERT INTO permissions (id, name, category, description)
+        VALUES ('seat_delivery.receive', 'Receive Seat Delivery', 'cinema', 'Receive cinema SeatDelivery handovers and confirm seat delivery')
+        ON CONFLICT (id) DO NOTHING
+      `);
+      await tx.execute(sql`
+        INSERT INTO role_permissions (tenant_id, role_template_id, permission_id)
+        SELECT ${TENANT_CINEMA}::uuid, id, 'seat_delivery.receive'
+        FROM role_templates
+        WHERE tenant_id = ${TENANT_CINEMA}::uuid AND role_name = 'BusinessOwner'
+        LIMIT 1
+      `);
       await tx.execute(sql`
         INSERT INTO staff_role_assignments (tenant_id, staff_user_id, role_template_id, outlet_id, status)
         SELECT ${TENANT_CINEMA}::uuid, ${STAFF_ID}::uuid, id, NULL, 'active'
@@ -590,6 +605,8 @@ describe('Universal Cinema QR Ordering (Migration 0031 & E2E Flow)', () => {
           outletId: OUTLET_CINEMA_ACTIVE,
           ticketId: ticketA.id,
           actorStaffId: STAFF_ID,
+          receivingStaffId: STAFF_ID,
+          receivingStaffPin: '1234',
           actorRole: 'Manager',
         });
       },
@@ -880,7 +897,15 @@ describe('Universal Cinema QR Ordering (Migration 0031 & E2E Flow)', () => {
         const ticketA = tickets.find((t) => t.orderId === orderAId);
         await bumpKitchenTicketOperation(tx, { tenantId: TENANT_CINEMA, outletId: OUTLET_CINEMA_ACTIVE, ticketId: ticketA.id, toStatus: 'Preparing', actorStaffId: STAFF_ID });
         await bumpKitchenTicketOperation(tx, { tenantId: TENANT_CINEMA, outletId: OUTLET_CINEMA_ACTIVE, ticketId: ticketA.id, toStatus: 'Ready', actorStaffId: STAFF_ID });
-        await handoverKitchenTicketOperation(tx, { tenantId: TENANT_CINEMA, outletId: OUTLET_CINEMA_ACTIVE, ticketId: ticketA.id, actorStaffId: STAFF_ID, actorRole: 'Manager' });
+        await handoverKitchenTicketOperation(tx, {
+          tenantId: TENANT_CINEMA,
+          outletId: OUTLET_CINEMA_ACTIVE,
+          ticketId: ticketA.id,
+          actorStaffId: STAFF_ID,
+          receivingStaffId: STAFF_ID,
+          receivingStaffPin: '1234',
+          actorRole: 'Manager',
+        });
         await deliverSeatOrderOperation(tx, STAFF_PRINCIPAL, OUTLET_CINEMA_ACTIVE, orderAId);
         await recordPaymentOperation(tx, STAFF_PRINCIPAL, {
           billId: accA.bill.id,

@@ -61,6 +61,15 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
   const effectiveCanWriteOff =
     canWriteOff ??
     ['Manager', 'BusinessOwner', 'RestaurantManager', 'GeneralManager', 'Admin'].includes(userRole);
+  const isDeliveryManager = ['BusinessOwner', 'Business Owner', 'RestaurantManager', 'ShiftSupervisor', 'Manager', 'Admin'].includes(userRole);
+
+  // Cinema SeatDelivery reassignment & manager override modal state
+  const [reassigningOrder, setReassigningOrder] = useState<StaffOrderResponse | null>(null);
+  const [deliveryStaffOptions, setDeliveryStaffOptions] = useState<Array<{ id: string; name: string; role: string }>>([]);
+  const [selectedDeliveryStaffId, setSelectedDeliveryStaffId] = useState<string>('');
+  const [reassignReason, setReassignReason] = useState<string>('');
+  const [overrideOrder, setOverrideOrder] = useState<StaffOrderResponse | null>(null);
+  const [overrideReason, setOverrideReason] = useState<string>('');
 
   const fetchOrders = useCallback(async () => {
     try {
@@ -138,22 +147,114 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
   };
 
   const handleDeliverSeatOrder = async (order: StaffOrderResponse) => {
+    if (
+      isDeliveryManager &&
+      order.assignedDeliveryStaffId &&
+      staffUserId &&
+      order.assignedDeliveryStaffId !== staffUserId
+    ) {
+      setOverrideOrder(order);
+      setOverrideReason('');
+      return;
+    }
     setActionLoading(true);
     setStatusMsg(null);
     setErrorMsg(null);
     try {
-      await apiClient.deliverSeatOrder(
+      const res = await apiClient.deliverSeatOrder(
         order.outletId || outletId,
         order.id,
         undefined,
         staffSessionToken,
       );
       setStatusMsg(
-        `Order ${order.dailyOrderNumber || order.id.slice(0, 8)} marked delivered to ${order.screenLabel || 'Screen'} ${order.seatNumber || ''}.`,
+        `Order ${order.dailyOrderNumber || order.id.slice(0, 8)} marked delivered to ${order.screenLabel || 'Screen'} ${order.seatNumber || ''} by ${res.order.deliveredByStaffId || staffUserId || 'staff'}.`,
       );
       void fetchOrders();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to confirm seat delivery.';
+      setErrorMsg(msg);
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleOpenReassignModal = async (order: StaffOrderResponse) => {
+    if (!isDeliveryManager) return;
+    setReassigningOrder(order);
+    setSelectedDeliveryStaffId(order.assignedDeliveryStaffId || '');
+    setReassignReason('');
+    setErrorMsg(null);
+    try {
+      const res = await apiClient.kdsListDeliveryStaff(order.outletId || outletId, {
+        staffToken: staffSessionToken,
+      });
+      setDeliveryStaffOptions(res.staff || []);
+    } catch {
+      setDeliveryStaffOptions([]);
+    }
+  };
+
+  const handleConfirmReassign = async () => {
+    if (!reassigningOrder || !isDeliveryManager) return;
+    if (!selectedDeliveryStaffId) {
+      setErrorMsg('Please select a new delivery employee.');
+      return;
+    }
+    if (!reassignReason.trim()) {
+      setErrorMsg('A mandatory reassignment reason is required.');
+      return;
+    }
+    setActionLoading(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await apiClient.reassignSeatDelivery(
+        reassigningOrder.outletId || outletId,
+        reassigningOrder.id,
+        { newDeliveryStaffId: selectedDeliveryStaffId, reason: reassignReason.trim() },
+        staffSessionToken,
+      );
+      const chosen = deliveryStaffOptions.find((s) => s.id === selectedDeliveryStaffId);
+      setStatusMsg(
+        `Delivery reassigned for ${reassigningOrder.dailyOrderNumber || reassigningOrder.id.slice(0, 8)} to ${chosen?.name || selectedDeliveryStaffId} (${reassignReason.trim()}).`,
+      );
+      setReassigningOrder(null);
+      setReassignReason('');
+      void fetchOrders();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to reassign delivery staff.';
+      setErrorMsg(msg);
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleConfirmManagerOverride = async () => {
+    if (!overrideOrder || !isDeliveryManager) return;
+    if (!overrideReason.trim()) {
+      setErrorMsg('A mandatory override reason is required.');
+      return;
+    }
+    setActionLoading(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await apiClient.deliverSeatOrder(
+        overrideOrder.outletId || outletId,
+        overrideOrder.id,
+        undefined,
+        staffSessionToken,
+        { managerOverride: true, overrideReason: overrideReason.trim() },
+      );
+      setStatusMsg(
+        `Manager override delivery confirmed for ${overrideOrder.dailyOrderNumber || overrideOrder.id.slice(0, 8)} (${overrideReason.trim()}).`,
+      );
+      setOverrideOrder(null);
+      setOverrideReason('');
+      void fetchOrders();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Manager override delivery failed.';
       setErrorMsg(msg);
     } finally {
       setActionLoading(false);
@@ -649,8 +750,13 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
                       )}
                       {order.status === 'Released' && order.fulfillmentMode === 'SeatDelivery' && order.kitchenHandoverCompleted && (
                         <>
-                          <span style={{ fontSize: '12px', color: '#B45309', fontWeight: 700 }}>
-                            Handed Over to Runner
+                          <span
+                            data-testid={`assigned-delivery-staff-${order.id}`}
+                            style={{ fontSize: '12px', color: '#B45309', fontWeight: 700 }}
+                          >
+                            {order.assignedDeliveryStaffName || order.assignedDeliveryStaffId
+                              ? `Assigned Runner: ${order.assignedDeliveryStaffName || order.assignedDeliveryStaffId}`
+                              : 'Handed Over to Runner'}
                           </span>
                           <button
                             type="button"
@@ -670,11 +776,60 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
                           >
                             Mark Delivered to Seat
                           </button>
+                          {isDeliveryManager && (
+                            <>
+                              <button
+                                type="button"
+                                data-testid={`reassign-delivery-btn-${order.id}`}
+                                onClick={() => { void handleOpenReassignModal(order); }}
+                                disabled={actionLoading}
+                                style={{
+                                  backgroundColor: '#FFFFFF',
+                                  color: '#1E293B',
+                                  border: '1px solid #CBD5E1',
+                                  borderRadius: '6px',
+                                  padding: '6px 10px',
+                                  fontSize: '12px',
+                                  fontWeight: 600,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Reassign Delivery
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`manager-override-deliver-btn-${order.id}`}
+                                onClick={() => {
+                                  setOverrideOrder(order);
+                                  setOverrideReason('');
+                                  setErrorMsg(null);
+                                }}
+                                disabled={actionLoading}
+                                style={{
+                                  backgroundColor: '#FEF3C7',
+                                  color: '#92400E',
+                                  border: '1px solid #FDE68A',
+                                  borderRadius: '6px',
+                                  padding: '6px 10px',
+                                  fontSize: '12px',
+                                  fontWeight: 600,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Manager Override
+                              </button>
+                            </>
+                          )}
                         </>
                       )}
                       {order.status === 'Completed' && (
-                        <span style={{ fontSize: '12px', color: '#059669', fontWeight: 600 }}>
-                          {order.fulfillmentMode === 'SeatDelivery' ? 'Delivered to Seat ✓' : 'Served ✓'}
+                        <span
+                          data-testid={`completed-delivery-attribution-${order.id}`}
+                          style={{ fontSize: '12px', color: '#059669', fontWeight: 600 }}
+                        >
+                          {order.fulfillmentMode === 'SeatDelivery'
+                            ? `Delivered to Seat ✓${order.deliveredByStaffName || order.deliveredByStaffId ? ` by ${order.deliveredByStaffName || order.deliveredByStaffId}` : ''}`
+                            : 'Served ✓'}
                         </span>
                       )}
                       {(order.status === 'Cancelled' || order.status === 'Rejected') && (
@@ -707,6 +862,142 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* ── Reassign Delivery Modal (Managers Only) ── */}
+      {reassigningOrder && isDeliveryManager && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="reassign-delivery-modal"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0,0,0,0.6)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 50,
+            padding: '16px',
+          }}
+        >
+          <div style={{ backgroundColor: '#FFFFFF', borderRadius: '12px', maxWidth: '420px', width: '100%', padding: '24px' }}>
+            <h2 style={{ margin: '0 0 8px 0', fontSize: '18px', fontWeight: 700, color: '#0F172A' }}>
+              Reassign Delivery Employee
+            </h2>
+            <p style={{ margin: '0 0 14px 0', fontSize: '13px', color: '#64748B' }}>
+              Order {reassigningOrder.dailyOrderNumber || reassigningOrder.id.slice(0, 8)} • {reassigningOrder.screenLabel || 'Screen'} {reassigningOrder.seatNumber || ''}
+            </p>
+            <div style={{ marginBottom: '12px' }}>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                New Delivery Employee
+              </label>
+              <select
+                value={selectedDeliveryStaffId}
+                onChange={(e) => { setSelectedDeliveryStaffId(e.target.value); }}
+                data-testid="reassign-delivery-staff-select"
+                style={{ width: '100%', padding: '8px 10px', border: '1px solid #CBD5E1', borderRadius: '6px', fontSize: '13px' }}
+              >
+                <option value="">Select eligible delivery employee...</option>
+                {deliveryStaffOptions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.role})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div style={{ marginBottom: '16px' }}>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                Mandatory Reassignment Reason
+              </label>
+              <input
+                type="text"
+                value={reassignReason}
+                onChange={(e) => { setReassignReason(e.target.value); }}
+                placeholder="Enter reason for reassignment..."
+                data-testid="reassign-delivery-reason-input"
+                style={{ width: '100%', padding: '8px 10px', border: '1px solid #CBD5E1', borderRadius: '6px', fontSize: '13px' }}
+              />
+            </div>
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                onClick={() => { setReassigningOrder(null); }}
+                style={{ padding: '8px 14px', borderRadius: '6px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', cursor: 'pointer', fontSize: '13px' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={actionLoading}
+                data-testid="confirm-reassign-delivery-btn"
+                onClick={() => { void handleConfirmReassign(); }}
+                style={{ padding: '8px 14px', borderRadius: '6px', border: 'none', backgroundColor: '#0F172A', color: '#FFFFFF', fontWeight: 600, cursor: 'pointer', fontSize: '13px' }}
+              >
+                {actionLoading ? 'Reassigning...' : 'Confirm Reassignment'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Manager Override Delivery Modal (Managers Only) ── */}
+      {overrideOrder && isDeliveryManager && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="manager-override-delivery-modal"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0,0,0,0.6)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 50,
+            padding: '16px',
+          }}
+        >
+          <div style={{ backgroundColor: '#FFFFFF', borderRadius: '12px', maxWidth: '420px', width: '100%', padding: '24px' }}>
+            <h2 style={{ margin: '0 0 8px 0', fontSize: '18px', fontWeight: 700, color: '#0F172A' }}>
+              Manager Override Seat Delivery
+            </h2>
+            <p style={{ margin: '0 0 14px 0', fontSize: '13px', color: '#64748B' }}>
+              Assigned Runner: {overrideOrder.assignedDeliveryStaffName || overrideOrder.assignedDeliveryStaffId || 'Unknown'}
+            </p>
+            <div style={{ marginBottom: '16px' }}>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                Mandatory Override Reason
+              </label>
+              <input
+                type="text"
+                value={overrideReason}
+                onChange={(e) => { setOverrideReason(e.target.value); }}
+                placeholder="Enter reason for manager override..."
+                data-testid="manager-override-reason-input"
+                style={{ width: '100%', padding: '8px 10px', border: '1px solid #CBD5E1', borderRadius: '6px', fontSize: '13px' }}
+              />
+            </div>
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                onClick={() => { setOverrideOrder(null); }}
+                style={{ padding: '8px 14px', borderRadius: '6px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', cursor: 'pointer', fontSize: '13px' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={actionLoading}
+                data-testid="confirm-manager-override-btn"
+                onClick={() => { void handleConfirmManagerOverride(); }}
+                style={{ padding: '8px 14px', borderRadius: '6px', border: 'none', backgroundColor: '#059669', color: '#FFFFFF', fontWeight: 600, cursor: 'pointer', fontSize: '13px' }}
+              >
+                {actionLoading ? 'Confirming...' : 'Confirm Override Delivery'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

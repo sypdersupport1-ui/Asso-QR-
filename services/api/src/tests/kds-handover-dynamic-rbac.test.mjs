@@ -215,7 +215,7 @@ describe('KDS Handover Dynamic RBAC Authorization', () => {
     `);
     await db.execute(sql`
       INSERT INTO "orders" ("id", "tenant_id", "outlet_id", "context_id", "bill_id", "order_type", "fulfillment_mode", "status", "business_date", "daily_order_number", "subtotal_paise", "tax_paise", "total_paise", "tracking_token", "accepted_at", "released_at")
-      VALUES (${orderId}::uuid, ${TENANT_A}::uuid, ${outletId}::uuid, ${contextId}::uuid, ${billId}::uuid, 'DineIn', 'SeatDelivery', 'Released', '2026-12-26', ${orderNum}, 32000, 0, 32000, ${trackingToken}, NOW(), NOW())
+      VALUES (${orderId}::uuid, ${TENANT_A}::uuid, ${outletId}::uuid, ${contextId}::uuid, ${billId}::uuid, 'DineIn', 'DineIn', 'Released', '2026-12-26', ${orderNum}, 32000, 0, 32000, ${trackingToken}, NOW(), NOW())
     `);
     await db.execute(sql`
       INSERT INTO "order_lines" ("id", "tenant_id", "order_id", "menu_item_id", "snapshot_item_name", "snapshot_base_price_paise", "quantity", "line_subtotal_paise")

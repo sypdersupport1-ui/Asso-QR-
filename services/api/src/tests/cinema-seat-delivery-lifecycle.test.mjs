@@ -146,11 +146,24 @@ describe('Cinema SeatDelivery Lifecycle (Handover vs. Seat Delivery)', () => {
         (${TENANT_B}::uuid, ${STAFF.TENANT_B_CASHIER.id}::uuid, ${OUTLET_B1}::uuid)
     `);
 
+    const pinSalt = 'test-pin-salt-cinema';
+    const pinHash = crypto.scryptSync('1234', pinSalt, 64).toString('hex');
+    await db.execute(sql`
+      INSERT INTO "staff_operator_credentials" ("tenant_id", "staff_user_id", "pin_hash", "pin_salt") VALUES
+        (${TENANT_A}::uuid, ${STAFF.ALICE_BO.id}::uuid, ${pinHash}, ${pinSalt}),
+        (${TENANT_A}::uuid, ${STAFF.CASHIER_CINEMA.id}::uuid, ${pinHash}, ${pinSalt})
+    `);
+
     const TPL_A_BO = '93400000-0000-4000-8000-000000000001';
     const TPL_B_BO = '93400000-0000-4000-8000-000000000002';
     const TPL_A_CASHIER = '93400000-0000-4000-8000-000000000003';
     const TPL_A_CASHIER_DISABLED = '93400000-0000-4000-8000-000000000004';
     const TPL_B_CASHIER = '93400000-0000-4000-8000-000000000005';
+    await db.execute(sql`
+      INSERT INTO "permissions" ("id", "name", "category", "description")
+      VALUES ('seat_delivery.receive', 'Receive Seat Delivery', 'cinema', 'Receive cinema SeatDelivery handovers and confirm seat delivery')
+      ON CONFLICT ("id") DO NOTHING
+    `);
     await db.execute(sql`
       INSERT INTO "role_templates" ("id", "tenant_id", "role_name", "description", "role_type", "is_system_template", "is_enabled") VALUES
         (${TPL_A_BO}::uuid, ${TENANT_A}::uuid, 'BusinessOwner', 'System BO', 'system', true, true),
@@ -158,6 +171,12 @@ describe('Cinema SeatDelivery Lifecycle (Handover vs. Seat Delivery)', () => {
         (${TPL_A_CASHIER}::uuid, ${TENANT_A}::uuid, 'Cashier', 'System Cashier', 'system', true, true),
         (${TPL_A_CASHIER_DISABLED}::uuid, ${TENANT_A}::uuid, 'Cashier_Disabled', 'Disabled Cashier', 'system', true, false),
         (${TPL_B_CASHIER}::uuid, ${TENANT_B}::uuid, 'Cashier', 'Tenant B Cashier', 'system', true, true)
+    `);
+    await db.execute(sql`
+      INSERT INTO "role_permissions" ("tenant_id", "role_template_id", "permission_id") VALUES
+        (${TENANT_A}::uuid, ${TPL_A_BO}::uuid, 'seat_delivery.receive'),
+        (${TENANT_A}::uuid, ${TPL_A_CASHIER}::uuid, 'seat_delivery.receive'),
+        (${TENANT_A}::uuid, ${TPL_A_CASHIER_DISABLED}::uuid, 'seat_delivery.receive')
     `);
     await db.execute(sql`
       UPDATE "role_templates" SET "role_name" = 'Cashier' WHERE "id" = ${TPL_A_CASHIER_DISABLED}::uuid
@@ -254,6 +273,8 @@ describe('Cinema SeatDelivery Lifecycle (Handover vs. Seat Delivery)', () => {
       const handoverRes = await server.inject({
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId}/handover`,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ receivingStaffId: STAFF.ALICE_BO.id, receivingStaffPin: '1234' }),
       });
       assert.equal(handoverRes.statusCode, 200);
       assert.equal(JSON.parse(handoverRes.body).ticket.status, 'HandedOver');
@@ -343,6 +364,8 @@ describe('Cinema SeatDelivery Lifecycle (Handover vs. Seat Delivery)', () => {
       const hoA = await server.inject({
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fxA.ticketId}/handover`,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ receivingStaffId: STAFF.ALICE_BO.id, receivingStaffPin: '1234' }),
       });
       assert.equal(hoA.statusCode, 200);
 
@@ -467,6 +490,8 @@ describe('Cinema SeatDelivery Lifecycle (Handover vs. Seat Delivery)', () => {
         server.inject({
           method: 'POST',
           url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId}/handover`,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ receivingStaffId: STAFF.ALICE_BO.id, receivingStaffPin: '1234' }),
         }),
         server.inject({
           method: 'POST',
@@ -506,6 +531,8 @@ describe('Cinema SeatDelivery Lifecycle (Handover vs. Seat Delivery)', () => {
       const hoRes = await server.inject({
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId}/handover`,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ receivingStaffId: STAFF.ALICE_BO.id, receivingStaffPin: '1234' }),
       });
       assert.equal(hoRes.statusCode, 200);
 
@@ -569,6 +596,8 @@ describe('Cinema SeatDelivery Lifecycle (Handover vs. Seat Delivery)', () => {
       const hoRes = await aliceServer.inject({
         method: 'POST',
         url: `/staff/v1/outlets/${OUTLET_CINEMA}/kds/tickets/${fx.ticketId}/handover`,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ receivingStaffId: STAFF.CASHIER_CINEMA.id, receivingStaffPin: '1234' }),
       });
       assert.equal(hoRes.statusCode, 200);
     } finally {

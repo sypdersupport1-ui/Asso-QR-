@@ -122,5 +122,11 @@ test('Migration 0027, 0028, 0029, 0030, and 0031 are registered in _journal.json
   assert.equal(entry33.idx, 33);
   assert.equal(entry33.version, '7');
   assert.equal(entry33.breakpoints, true);
-  assert.equal(journal.entries[journal.entries.length - 1].idx, 33);
+
+  const entry34 = journal.entries.find((e) => e.tag === '0034_cinema_delivery_staff_assignment');
+  assert.ok(entry34, '0034_cinema_delivery_staff_assignment must be registered in _journal.json');
+  assert.equal(entry34.idx, 34);
+  assert.equal(entry34.version, '7');
+  assert.equal(entry34.breakpoints, true);
+  assert.equal(journal.entries[journal.entries.length - 1].idx, 34);
 });

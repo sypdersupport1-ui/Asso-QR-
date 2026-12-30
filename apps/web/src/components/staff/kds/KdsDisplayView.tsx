@@ -52,6 +52,7 @@ export interface KdsTicket {
   screenLabel?: string | null;
   seatNumber?: string | null;
   fulfillmentMode?: string | null;
+  assignedDeliveryStaffId?: string | null;
   isRush?: boolean;
   status: 'New' | 'Preparing' | 'Ready' | 'HandedOver' | 'Cancelled';
   createdAt: string;
@@ -93,8 +94,11 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
     name: stationName,
   };
 
+  const [outletDeliveryStaff, setOutletDeliveryStaff] = useState<Array<{ id: string; name: string; role: string }>>([]);
+
   // Authorized station operators:
-  // In mock mode, provide authorized kitchen operators belonging to the active outlet
+  // In mock mode, provide authorized kitchen operators belonging to the active outlet;
+  // in live mode, use propAvailableStaff or outlet-scoped delivery staff fetched from the API.
   const effectiveAvailableStaff = useMemo(() => {
     if (propAvailableStaff && propAvailableStaff.length > 0) {
       return propAvailableStaff;
@@ -102,8 +106,8 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
     if (isLocalMockMode()) {
       return getMockKdsOperators(outletId).map(({ id, name, role }) => ({ id, name, role }));
     }
-    return [];
-  }, [propAvailableStaff, outletId]);
+    return outletDeliveryStaff;
+  }, [propAvailableStaff, outletId, outletDeliveryStaff]);
   const [tickets, setTickets] = useState<KdsTicket[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -120,8 +124,35 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
   // Selected item modal state
   const [selectedItemAction, setSelectedItemAction] = useState<{
     ticketId: string;
+    fulfillmentMode?: string | null | undefined;
+    assignedDeliveryStaffId?: string | null | undefined;
     item: KdsItemData;
   } | null>(null);
+
+  // Whole-ticket SeatDelivery handover modal state
+  const [seatHandoverTicket, setSeatHandoverTicket] = useState<KdsTicket | null>(null);
+  const [seatReceivingStaffId, setSeatReceivingStaffId] = useState<string>('');
+  const [seatReceivingPin, setSeatReceivingPin] = useState<string>('');
+  const [seatHandoverSubmitting, setSeatHandoverSubmitting] = useState<boolean>(false);
+
+  // Fetch outlet-scoped eligible delivery staff in live mode
+  useEffect(() => {
+    if (isLocalMockMode() || !outletId || (!staffSessionToken && !deviceToken)) return;
+    let cancelled = false;
+    void apiClient
+      .kdsListDeliveryStaff(outletId, { deviceToken, staffToken: staffSessionToken })
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.staff)) {
+          setOutletDeliveryStaff(res.staff);
+        }
+      })
+      .catch(() => {
+        // Non-fatal; handover modal will show empty selector if unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [apiClient, outletId, deviceToken, staffSessionToken]);
 
   // Sequence tracking for SSE / polling
   const [lastSequence, setLastSequence] = useState<string>('0');
@@ -262,17 +293,49 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
   };
 
   // Quick Expediter Handover for entire ticket
-  const handleQuickTicketHandover = async (ticketId: string) => {
+  const handleQuickTicketHandover = async (ticket: KdsTicket) => {
+    if (ticket.fulfillmentMode === 'SeatDelivery') {
+      setSeatHandoverTicket(ticket);
+      setSeatReceivingStaffId(ticket.assignedDeliveryStaffId || effectiveAvailableStaff[0]?.id || '');
+      setSeatReceivingPin('');
+      return;
+    }
     try {
       await apiClient.kdsHandoverTicket(
         outletId,
-        ticketId,
+        ticket.id,
         { deviceToken, staffToken: staffSessionToken }
       );
       void fetchTickets();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Whole-ticket handover failed.';
       setErrorMsg(msg);
+    }
+  };
+
+  const handleConfirmSeatTicketHandover = async () => {
+    if (!seatHandoverTicket) return;
+    if (!seatReceivingStaffId || !seatReceivingPin.trim()) {
+      setErrorMsg('Delivery employee selection and recipient PIN acknowledgement are required.');
+      return;
+    }
+    try {
+      setSeatHandoverSubmitting(true);
+      setErrorMsg(null);
+      await apiClient.kdsHandoverTicket(
+        outletId,
+        seatHandoverTicket.id,
+        { deviceToken, staffToken: staffSessionToken },
+        { receivingStaffId: seatReceivingStaffId, receivingStaffPin: seatReceivingPin.trim() },
+      );
+      setSeatHandoverTicket(null);
+      setSeatReceivingPin('');
+      void fetchTickets();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'SeatDelivery handover failed.';
+      setErrorMsg(msg);
+    } finally {
+      setSeatHandoverSubmitting(false);
     }
   };
 
@@ -690,7 +753,14 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
                             <button
                               type="button"
                               data-testid={`open-item-action-btn-${item.id}`}
-                              onClick={() => { setSelectedItemAction({ ticketId: ticket.id, item }); }}
+                              onClick={() => {
+                                setSelectedItemAction({
+                                  ticketId: ticket.id,
+                                  fulfillmentMode: ticket.fulfillmentMode,
+                                  assignedDeliveryStaffId: ticket.assignedDeliveryStaffId,
+                                  item,
+                                });
+                              }}
                               style={{
                                 background: '#334155',
                                 color: '#cbd5e1',
@@ -715,7 +785,7 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
                       <button
                         type="button"
                         data-testid={`ticket-handover-btn-${ticket.id}`}
-                        onClick={() => { void handleQuickTicketHandover(ticket.id); }}
+                        onClick={() => { void handleQuickTicketHandover(ticket); }}
                         style={{
                           width: '100%',
                           background: '#059669',
@@ -777,6 +847,9 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
           outletId={outletId}
           ticketId={selectedItemAction.ticketId}
           item={selectedItemAction.item}
+          fulfillmentMode={selectedItemAction.fulfillmentMode}
+          assignedDeliveryStaffId={selectedItemAction.assignedDeliveryStaffId}
+          deliveryStaff={effectiveAvailableStaff}
           deviceToken={deviceToken}
           staffSessionToken={staffSessionToken}
           handoverMode={handoverMode}
@@ -787,6 +860,84 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
           }}
           onClose={() => { setSelectedItemAction(null); }}
         />
+      )}
+
+      {/* ── SeatDelivery Whole-Ticket Handover Modal ──────────────────────── */}
+      {seatHandoverTicket && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(2, 6, 23, 0.85)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 60,
+            padding: '16px',
+          }}
+        >
+          <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '12px', padding: '20px', maxWidth: '420px', width: '100%' }}>
+            <h3 style={{ margin: '0 0 8px 0', fontSize: '16px', fontWeight: 700, color: '#f8fafc' }}>
+              SeatDelivery Handover Acknowledgement
+            </h3>
+            <p style={{ margin: '0 0 14px 0', fontSize: '12px', color: '#94a3b8' }}>
+              {seatHandoverTicket.screenLabel || 'Screen'} • Seat {seatHandoverTicket.seatNumber || '—'}
+            </p>
+            <div style={{ marginBottom: '12px' }}>
+              <label style={{ display: 'block', fontSize: '12px', color: '#cbd5e1', marginBottom: '4px' }}>
+                Receiving Delivery Employee
+              </label>
+              <select
+                value={seatReceivingStaffId}
+                onChange={(e) => { setSeatReceivingStaffId(e.target.value); }}
+                disabled={Boolean(seatHandoverTicket.assignedDeliveryStaffId)}
+                data-testid="ticket-handover-delivery-staff-select"
+                style={{ width: '100%', padding: '10px', background: '#1e293b', color: '#f8fafc', border: '1px solid #334155', borderRadius: '6px' }}
+              >
+                <option value="">Select delivery employee...</option>
+                {effectiveAvailableStaff.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.role})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div style={{ marginBottom: '16px' }}>
+              <label style={{ display: 'block', fontSize: '12px', color: '#cbd5e1', marginBottom: '4px' }}>
+                Recipient Staff PIN
+              </label>
+              <input
+                type="password"
+                inputMode="numeric"
+                value={seatReceivingPin}
+                onChange={(e) => { setSeatReceivingPin(e.target.value); }}
+                placeholder="Enter recipient 4-6 digit PIN"
+                data-testid="ticket-handover-delivery-pin-input"
+                style={{ width: '100%', padding: '10px', background: '#1e293b', color: '#f8fafc', border: '1px solid #334155', borderRadius: '6px' }}
+              />
+            </div>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => { setSeatHandoverTicket(null); }}
+                style={{ flex: 1, padding: '10px', background: '#1e293b', color: '#cbd5e1', border: '1px solid #334155', borderRadius: '6px', cursor: 'pointer' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={seatHandoverSubmitting}
+                data-testid="ticket-handover-confirm-btn"
+                onClick={() => { void handleConfirmSeatTicketHandover(); }}
+                style={{ flex: 1, padding: '10px', background: '#059669', color: '#ffffff', border: 'none', borderRadius: '6px', fontWeight: 700, cursor: 'pointer' }}
+              >
+                {seatHandoverSubmitting ? 'Handing over...' : 'Confirm Handover'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

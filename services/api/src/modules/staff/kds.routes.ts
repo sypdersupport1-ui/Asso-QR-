@@ -16,6 +16,7 @@ import {
   verifyKdsDeviceToken,
   setStaffOperatorPinOperation,
   verifyStaffOperatorPinOperation,
+  listOutletDeliveryStaffOperation,
   listKitchenTicketsOperation,
   getKitchenTicketByIdAtomic,
   toggleKitchenTicketRushOperation,
@@ -424,6 +425,30 @@ export const kdsRoutes: FastifyPluginAsync = async (fastify) => {
     },
   );
 
+  // GET /outlets/:outletId/kds/delivery-staff
+  fastify.get(
+    '/outlets/:outletId/kds/delivery-staff',
+    async (
+      request: FastifyRequest<{
+        Params: { outletId: string };
+      }>,
+      reply: FastifyReply,
+    ) => {
+      const principal = await resolveKdsPrincipal(request, request.params.outletId);
+      const { outletId } = request.params;
+
+      const staff = await (fastify as any).withStaffTenantTransaction(
+        principal,
+        async (tx: any) => {
+          return await listOutletDeliveryStaffOperation(tx, principal, outletId);
+        },
+        { targetOutletId: outletId },
+      );
+
+      return reply.status(200).send({ staff });
+    },
+  );
+
   /**
    * ─────────────────────────────────────────────────────────────────────────────
    * 3. Kitchen Tickets & Preparation (Stage 4 & 5)
@@ -661,7 +686,11 @@ export const kdsRoutes: FastifyPluginAsync = async (fastify) => {
     async (
       request: FastifyRequest<{
         Params: { outletId: string; ticketId: string; itemId: string };
-        Body: { handoverQuantity: number };
+        Body: {
+          handoverQuantity: number;
+          receivingStaffId?: string;
+          receivingStaffPin?: string;
+        };
       }>,
       reply: FastifyReply,
     ) => {
@@ -678,6 +707,8 @@ export const kdsRoutes: FastifyPluginAsync = async (fastify) => {
             ticketItemId: itemId,
             handoverQuantity: request.body.handoverQuantity,
             actorStaffId: principal.userId,
+            receivingStaffId: request.body?.receivingStaffId,
+            receivingStaffPin: request.body?.receivingStaffPin,
             actorTenantId: principal.tenantId,
             actorRole: principal.role,
             actorRoles: principal.roles,
@@ -697,6 +728,10 @@ export const kdsRoutes: FastifyPluginAsync = async (fastify) => {
     async (
       request: FastifyRequest<{
         Params: { outletId: string; ticketId: string };
+        Body?: {
+          receivingStaffId?: string;
+          receivingStaffPin?: string;
+        };
       }>,
       reply: FastifyReply,
     ) => {
@@ -711,6 +746,8 @@ export const kdsRoutes: FastifyPluginAsync = async (fastify) => {
             outletId,
             ticketId,
             actorStaffId: principal.userId,
+            receivingStaffId: request.body?.receivingStaffId,
+            receivingStaffPin: request.body?.receivingStaffPin,
             actorTenantId: principal.tenantId,
             actorRole: principal.role,
             actorRoles: principal.roles,

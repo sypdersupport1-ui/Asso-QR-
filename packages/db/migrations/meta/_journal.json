@@ -239,6 +239,13 @@
       "when": 1793820000000,
       "tag": "0033_cinema_seat_delivery_metadata",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1793830000000,
+      "tag": "0034_cinema_delivery_staff_assignment",
+      "breakpoints": true
     }
   ]
 }

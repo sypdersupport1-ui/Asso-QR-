@@ -1019,9 +1019,17 @@ export interface KitchenTicketView {
   screenLabel?: string | null;
   seatNumber?: string | null;
   fulfillmentMode?: string | null;
+  assignedDeliveryStaffId?: string | null;
   items: KitchenTicketItemView[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface OutletDeliveryStaffMember {
+  id: string;
+  name: string;
+  role: string;
+  roles: string[];
 }
 
 export interface KitchenTicketEventView {

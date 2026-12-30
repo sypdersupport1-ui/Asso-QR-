@@ -35,13 +35,17 @@ export async function listStaffOrders(
   const hasCinemaCols = Number((cinemaColRes.rows || cinemaColRes)[0]?.cnt ?? 0) === 4;
 
   const deliveryColRes: any = await tx.execute(sql`
-    SELECT COUNT(*)::int AS cnt
+    SELECT
+      COUNT(*) FILTER (WHERE attname IN ('delivered_at', 'delivered_by_staff_id'))::int AS delivery_cnt,
+      COUNT(*) FILTER (WHERE attname = 'assigned_delivery_staff_id')::int AS assigned_cnt
     FROM pg_attribute
     WHERE attrelid = 'orders'::regclass
-      AND attname IN ('delivered_at', 'delivered_by_staff_id')
+      AND attname IN ('delivered_at', 'delivered_by_staff_id', 'assigned_delivery_staff_id')
       AND NOT attisdropped
   `);
-  const hasDeliveryCols = Number((deliveryColRes.rows || deliveryColRes)[0]?.cnt ?? 0) === 2;
+  const deliveryColCounts = (deliveryColRes.rows || deliveryColRes)[0];
+  const hasDeliveryCols = Number(deliveryColCounts?.delivery_cnt ?? 0) === 2;
+  const hasAssignedDeliveryCol = Number(deliveryColCounts?.assigned_cnt ?? 0) === 1;
 
   const ordersRes: any = await tx.execute(sql`
     SELECT 
@@ -51,7 +55,8 @@ export async function listStaffOrders(
       sc."label" as context_label,
       sc."context_type",
       ${hasCinemaCols ? sql`o."screen_id", o."screen_label", o."seat_number", o."fulfillment_mode",` : sql``}
-      ${hasDeliveryCols ? sql`o."delivered_at", o."delivered_by_staff_id",` : sql``}
+      ${hasDeliveryCols ? sql`o."delivered_at", o."delivered_by_staff_id", su_delivered."name" AS delivered_by_staff_name,` : sql``}
+      ${hasAssignedDeliveryCol ? sql`o."assigned_delivery_staff_id", su_assigned."name" AS assigned_delivery_staff_name,` : sql``}
       o."status",
       o."daily_order_number",
       o."bill_id",
@@ -64,6 +69,8 @@ export async function listStaffOrders(
       o."released_at"
     FROM "orders" o
     JOIN "service_contexts" sc ON sc."id" = o."context_id"
+    ${hasDeliveryCols ? sql`LEFT JOIN "staff_users" su_delivered ON o."delivered_by_staff_id" = su_delivered."id" AND o."tenant_id" = su_delivered."tenant_id"` : sql``}
+    ${hasAssignedDeliveryCol ? sql`LEFT JOIN "staff_users" su_assigned ON o."assigned_delivery_staff_id" = su_assigned."id" AND o."tenant_id" = su_assigned."tenant_id"` : sql``}
     WHERE o."tenant_id" = ${principal.tenantId}::uuid
       AND o."outlet_id" = ${outletId}::uuid
       AND o."status" = ${statusFilter}
@@ -195,6 +202,9 @@ export async function listStaffOrders(
     kitchenHandoverCompleted: handoverByOrderId.get(r.id) ?? false,
     deliveredAt: r.delivered_at ? new Date(r.delivered_at).toISOString() : null,
     deliveredByStaffId: r.delivered_by_staff_id ?? null,
+    deliveredByStaffName: r.delivered_by_staff_name ?? null,
+    assignedDeliveryStaffId: r.assigned_delivery_staff_id ?? null,
+    assignedDeliveryStaffName: r.assigned_delivery_staff_name ?? null,
     billId: r.bill_id || null,
     sessionId: r.session_id || null,
     subtotalPaise: Number(r.subtotal_paise),
@@ -787,79 +797,70 @@ export async function cancelStaffOrderOperation(
   };
 }
 
-const SEAT_DELIVERY_AUTHORIZED_ROLES = new Set([
+const SEAT_DELIVERY_RECEIVE_PERMISSION = 'seat_delivery.receive';
+
+const DELIVERY_MANAGER_ROLES = new Set([
   'BusinessOwner',
   'Business Owner',
   'RestaurantManager',
   'ShiftSupervisor',
-  'Cashier',
-  'Staff',
 ]);
 
-function isAuthorizedSeatDeliveryStaff(
-  principal: StaffPrincipal,
+async function hasSeatDeliveryReceivePermission(
+  tx: any,
+  tenantId: string,
   outletId: string,
-): boolean {
+  staffUserId: string,
+): Promise<boolean> {
+  const regRes: any = await tx.execute(sql`SELECT to_regclass('staff_role_assignments') AS reg`);
+  if (!Boolean((regRes.rows || regRes)[0]?.reg)) {
+    return false;
+  }
+
+  const dynRes: any = await tx.execute(sql`
+    SELECT 1
+    FROM "staff_role_assignments" sra
+    JOIN "role_templates" rt
+      ON rt."id" = sra."role_template_id"
+     AND rt."tenant_id" = sra."tenant_id"
+    JOIN "role_permissions" rp
+      ON rp."tenant_id" = sra."tenant_id"
+     AND rp."role_template_id" = sra."role_template_id"
+     AND rp."permission_id" = ${SEAT_DELIVERY_RECEIVE_PERMISSION}
+    WHERE sra."tenant_id" = ${tenantId}::uuid
+      AND sra."staff_user_id" = ${staffUserId}::uuid
+      AND sra."status" = 'active'
+      AND sra."revoked_at" IS NULL
+      AND rt."is_enabled" = true
+      AND (sra."outlet_id" IS NULL OR sra."outlet_id" = ${outletId}::uuid)
+    LIMIT 1
+  `);
+  return (dynRes.rows || dynRes).length > 0;
+}
+
+function isDeliveryManagerRole(principal: StaffPrincipal, outletId: string): boolean {
   if (Array.isArray(principal.dynamicRoleAssignments)) {
     const dynamicMatch = principal.dynamicRoleAssignments.some((a) => {
       if (a.outletId !== null && a.outletId !== outletId) return false;
       if (a.roleName === 'BusinessOwner' || a.roleName === 'Business Owner') {
         return a.isSystemTemplate === true;
       }
-      return SEAT_DELIVERY_AUTHORIZED_ROLES.has(a.roleName);
+      return DELIVERY_MANAGER_ROLES.has(a.roleName);
     });
     if (dynamicMatch) return true;
+    if (principal.dynamicRoleAssignments.length > 0) return false;
   }
-  if (Array.isArray(principal.roles)) {
-    if (principal.roles.some((r) => SEAT_DELIVERY_AUTHORIZED_ROLES.has(r))) {
-      return true;
-    }
+  if (Array.isArray(principal.roles) && principal.roles.length > 0) {
+    return principal.roles.some((r) => DELIVERY_MANAGER_ROLES.has(r));
   }
-  return SEAT_DELIVERY_AUTHORIZED_ROLES.has(principal.role);
+  return DELIVERY_MANAGER_ROLES.has(principal.role);
 }
 
-export interface DeliverSeatOrderResult {
-  order: {
-    id: string;
-    outletId: string;
-    status: string;
-    fulfillmentMode: string;
-    screenId: string | null;
-    screenLabel: string | null;
-    seatNumber: string | null;
-    deliveredAt: string | null;
-    deliveredByStaffId: string | null;
-    terminalAt: string | null;
-  };
-  idempotentReplay: boolean;
-}
-
-/**
- * Confirms customer seat delivery for a cinema SeatDelivery order and transitions
- * it from Released -> Completed after all kitchen tickets have been handed over.
- * Never modifies bills, payments, or table sessions.
- */
-export async function deliverSeatOrderOperation(
+async function ensureOutletAssignedUnlessTenantWideBo(
   tx: any,
   principal: StaffPrincipal,
   outletId: string,
-  orderId: string,
-  _idempotencyKey?: string,
-): Promise<DeliverSeatOrderResult> {
-  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  if (!uuidRegex.test(outletId) || !uuidRegex.test(orderId)) {
-    throw new DomainError('invalid_identifier', 'Outlet ID and Order ID must be valid UUIDs', 400);
-  }
-
-  if (!isAuthorizedSeatDeliveryStaff(principal, outletId)) {
-    throw new DomainError(
-      'seat_delivery_unauthorized',
-      'Staff member does not hold an authorized role to confirm seat delivery',
-      403,
-    );
-  }
-
-  // Verify outlet assignment unless tenant-wide system BusinessOwner
+): Promise<void> {
   const isTenantWideBo =
     Array.isArray(principal.dynamicRoleAssignments) &&
     principal.dynamicRoleAssignments.some(
@@ -880,15 +881,256 @@ export async function deliverSeatOrderOperation(
       throw new DomainError('outlet_access_denied', 'Staff member is not assigned to this outlet', 403);
     }
   }
+}
 
-  const deliveryColRes: any = await tx.execute(sql`
-    SELECT COUNT(*)::int AS cnt
-    FROM pg_attribute
+async function appendOrderDeliveryAuditEvent(
+  tx: any,
+  params: {
+    tenantId: string;
+    outletId: string;
+    orderId: string;
+    eventType: 'DELIVERY_REASSIGNED' | 'DELIVERY_MANAGER_OVERRIDE';
+    actorStaffId: string;
+    notes: string;
+    payload: Record<string, unknown>;
+  },
+): Promise<void> {
+  const ticketRes: any = await tx.execute(sql`
+    SELECT "id", "station_id", "status"
+    FROM "kitchen_tickets"
+    WHERE "tenant_id" = ${params.tenantId}::uuid
+      AND "outlet_id" = ${params.outletId}::uuid
+      AND "order_id" = ${params.orderId}::uuid
+    ORDER BY "created_at" DESC
+    LIMIT 1
+  `);
+  const ticket = (ticketRes.rows || ticketRes)[0];
+  if (!ticket) return;
+
+  const cursorRes: any = await tx.execute(sql`
+    INSERT INTO "kitchen_station_event_cursors" (
+      "tenant_id", "outlet_id", "station_id", "last_sequence", "updated_at"
+    ) VALUES (
+      ${params.tenantId}::uuid, ${params.outletId}::uuid, ${ticket.station_id}::uuid, 1, clock_timestamp()
+    )
+    ON CONFLICT ("tenant_id", "outlet_id", "station_id")
+    DO UPDATE SET
+      "last_sequence" = "kitchen_station_event_cursors"."last_sequence" + 1,
+      "updated_at" = clock_timestamp()
+    RETURNING "last_sequence"
+  `);
+  const nextSeq = (cursorRes.rows || cursorRes)[0].last_sequence;
+
+  await tx.execute(sql`
+    INSERT INTO "kitchen_ticket_events" (
+      "tenant_id", "outlet_id", "station_id", "ticket_id",
+      "station_sequence", "event_type", "from_status", "to_status",
+      "actor_staff_id", "notes", "payload", "created_at"
+    ) VALUES (
+      ${params.tenantId}::uuid, ${params.outletId}::uuid, ${ticket.station_id}::uuid, ${ticket.id}::uuid,
+      ${nextSeq}, ${params.eventType}, ${ticket.status}, ${ticket.status},
+      ${params.actorStaffId}::uuid, ${params.notes},
+      ${JSON.stringify(params.payload)}::jsonb,
+      clock_timestamp()
+    )
+  `);
+}
+
+export interface ReassignSeatDeliveryResult {
+  orderId: string;
+  outletId: string;
+  previousDeliveryStaffId: string | null;
+  assignedDeliveryStaffId: string;
+  reason: string;
+}
+
+/**
+ * Reassigns the delivery employee for a Cinema SeatDelivery order.
+ * Restricted to authorized managers (BusinessOwner, RestaurantManager, ShiftSupervisor)
+ * with a mandatory reason and auditable kitchen_ticket_events entry.
+ */
+export async function reassignSeatDeliveryStaffOperation(
+  tx: any,
+  principal: StaffPrincipal,
+  outletId: string,
+  orderId: string,
+  input: { newDeliveryStaffId: string; reason: string },
+): Promise<ReassignSeatDeliveryResult> {
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!uuidRegex.test(outletId) || !uuidRegex.test(orderId) || !uuidRegex.test(input.newDeliveryStaffId || '')) {
+    throw new DomainError('invalid_identifier', 'Outlet ID, Order ID, and Staff ID must be valid UUIDs', 400);
+  }
+  const reason = (input.reason || '').trim();
+  if (!reason) {
+    throw new DomainError('reassignment_reason_required', 'A non-empty reason is required to reassign delivery staff', 400);
+  }
+
+  if (!isDeliveryManagerRole(principal, outletId)) {
+    throw new DomainError(
+      'delivery_reassignment_unauthorized',
+      'Only an authorized manager (BusinessOwner, RestaurantManager, or ShiftSupervisor) can reassign delivery staff',
+      403,
+    );
+  }
+  await ensureOutletAssignedUnlessTenantWideBo(tx, principal, outletId);
+
+  const colRes: any = await tx.execute(sql`
+    SELECT 1 FROM pg_attribute
     WHERE attrelid = 'orders'::regclass
-      AND attname IN ('delivered_at', 'delivered_by_staff_id')
+      AND attname = 'assigned_delivery_staff_id'
       AND NOT attisdropped
   `);
-  const hasDeliveryCols = Number((deliveryColRes.rows || deliveryColRes)[0]?.cnt ?? 0) === 2;
+  if ((colRes.rows || colRes).length === 0) {
+    throw new DomainError('schema_upgrade_required', 'assigned_delivery_staff_id column is not yet present', 501);
+  }
+
+  const orderRes: any = await tx.execute(sql`
+    SELECT "id", "outlet_id", "status", "fulfillment_mode", "assigned_delivery_staff_id"
+    FROM "orders"
+    WHERE "tenant_id" = ${principal.tenantId}::uuid
+      AND "outlet_id" = ${outletId}::uuid
+      AND "id" = ${orderId}::uuid
+    FOR UPDATE
+  `);
+  const order = (orderRes.rows || orderRes)[0];
+  if (!order) {
+    throw new DomainError('order_not_found', 'Order not found in this tenant and outlet', 404);
+  }
+  if (order.fulfillment_mode !== 'SeatDelivery') {
+    throw new DomainError('invalid_fulfillment_mode', 'Delivery reassignment is only supported for SeatDelivery orders', 409);
+  }
+  if (order.status !== 'Released') {
+    throw new DomainError('invalid_order_transition', `Cannot reassign delivery for order in status '${order.status}'`, 409);
+  }
+
+  const targetRes: any = await tx.execute(sql`
+    SELECT su."id", su."name", su."role", su."is_active"
+    FROM "staff_users" su
+    JOIN "staff_outlet_assignments" soa
+      ON soa."tenant_id" = su."tenant_id"
+     AND soa."staff_user_id" = su."id"
+    WHERE su."tenant_id" = ${principal.tenantId}::uuid
+      AND su."id" = ${input.newDeliveryStaffId}::uuid
+      AND soa."outlet_id" = ${outletId}::uuid
+    LIMIT 1
+  `);
+  const targetUser = (targetRes.rows || targetRes)[0];
+  if (!targetUser) {
+    throw new DomainError('outlet_access_denied', 'Target delivery employee is not assigned to this outlet', 403);
+  }
+  if (!targetUser.is_active) {
+    throw new DomainError('staff_user_inactive', 'Target delivery employee account is inactive', 403);
+  }
+
+  const targetAuthorized = await hasSeatDeliveryReceivePermission(
+    tx,
+    principal.tenantId,
+    outletId,
+    input.newDeliveryStaffId,
+  );
+  if (!targetAuthorized) {
+    throw new DomainError('seat_delivery_unauthorized', 'Target employee does not hold seat_delivery.receive permission', 403);
+  }
+
+  await tx.execute(sql`
+    UPDATE "orders"
+    SET "assigned_delivery_staff_id" = ${input.newDeliveryStaffId}::uuid
+    WHERE "tenant_id" = ${principal.tenantId}::uuid
+      AND "outlet_id" = ${outletId}::uuid
+      AND "id" = ${orderId}::uuid
+  `);
+
+  await appendOrderDeliveryAuditEvent(tx, {
+    tenantId: principal.tenantId,
+    outletId,
+    orderId,
+    eventType: 'DELIVERY_REASSIGNED',
+    actorStaffId: principal.userId,
+    notes: reason,
+    payload: {
+      orderId,
+      previousDeliveryStaffId: order.assigned_delivery_staff_id ?? null,
+      newDeliveryStaffId: input.newDeliveryStaffId,
+      newDeliveryStaffName: targetUser.name,
+      reason,
+    },
+  });
+
+  return {
+    orderId,
+    outletId,
+    previousDeliveryStaffId: order.assigned_delivery_staff_id ?? null,
+    assignedDeliveryStaffId: input.newDeliveryStaffId,
+    reason,
+  };
+}
+
+export interface DeliverSeatOrderResult {
+  order: {
+    id: string;
+    outletId: string;
+    status: string;
+    fulfillmentMode: string;
+    screenId: string | null;
+    screenLabel: string | null;
+    seatNumber: string | null;
+    assignedDeliveryStaffId?: string | null;
+    deliveredAt: string | null;
+    deliveredByStaffId: string | null;
+    terminalAt: string | null;
+  };
+  idempotentReplay: boolean;
+}
+
+/**
+ * Confirms customer seat delivery for a cinema SeatDelivery order and transitions
+ * it from Released -> Completed after all kitchen tickets have been handed over.
+ * Enforces assigned delivery employee ownership unless an authorized manager
+ * provides an explicit override with a recorded reason.
+ * Never modifies bills, payments, or table sessions.
+ */
+export async function deliverSeatOrderOperation(
+  tx: any,
+  principal: StaffPrincipal,
+  outletId: string,
+  orderId: string,
+  _idempotencyKey?: string,
+  options?: {
+    managerOverride?: boolean | undefined;
+    overrideReason?: string | undefined;
+  },
+): Promise<DeliverSeatOrderResult> {
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!uuidRegex.test(outletId) || !uuidRegex.test(orderId)) {
+    throw new DomainError('invalid_identifier', 'Outlet ID and Order ID must be valid UUIDs', 400);
+  }
+
+  const isManager = isDeliveryManagerRole(principal, outletId);
+  const isAuthorizedOverrideAttempt = Boolean(options?.managerOverride) && isManager;
+  const hasReceivePerm = await hasSeatDeliveryReceivePermission(tx, principal.tenantId, outletId, principal.userId);
+
+  if (!hasReceivePerm && !isAuthorizedOverrideAttempt) {
+    throw new DomainError(
+      'seat_delivery_unauthorized',
+      'Staff member does not hold seat_delivery.receive permission to complete seat delivery (use authorized manager override if applicable)',
+      403,
+    );
+  }
+
+  await ensureOutletAssignedUnlessTenantWideBo(tx, principal, outletId);
+
+  const deliveryColRes: any = await tx.execute(sql`
+    SELECT
+      COUNT(*) FILTER (WHERE attname IN ('delivered_at', 'delivered_by_staff_id'))::int AS delivery_cnt,
+      COUNT(*) FILTER (WHERE attname = 'assigned_delivery_staff_id')::int AS assigned_cnt
+    FROM pg_attribute
+    WHERE attrelid = 'orders'::regclass
+      AND attname IN ('delivered_at', 'delivered_by_staff_id', 'assigned_delivery_staff_id')
+      AND NOT attisdropped
+  `);
+  const deliveryColCounts = (deliveryColRes.rows || deliveryColRes)[0];
+  const hasDeliveryCols = Number(deliveryColCounts?.delivery_cnt ?? 0) === 2;
+  const hasAssignedDeliveryCol = Number(deliveryColCounts?.assigned_cnt ?? 0) === 1;
 
   // Rank 4: Lock order row FOR UPDATE
   const orderRes: any = await tx.execute(sql`
@@ -902,6 +1144,7 @@ export async function deliverSeatOrderOperation(
       "seat_number",
       "terminal_at"
       ${hasDeliveryCols ? sql`, "delivered_at", "delivered_by_staff_id"` : sql``}
+      ${hasAssignedDeliveryCol ? sql`, "assigned_delivery_staff_id"` : sql``}
     FROM "orders"
     WHERE "tenant_id" = ${principal.tenantId}::uuid
       AND "outlet_id" = ${outletId}::uuid
@@ -932,6 +1175,7 @@ export async function deliverSeatOrderOperation(
         screenId: order.screen_id ?? null,
         screenLabel: order.screen_label ?? null,
         seatNumber: order.seat_number ?? null,
+        assignedDeliveryStaffId: order.assigned_delivery_staff_id ?? null,
         deliveredAt: order.delivered_at ? new Date(order.delivered_at).toISOString() : null,
         deliveredByStaffId: order.delivered_by_staff_id ?? null,
         terminalAt: order.terminal_at ? new Date(order.terminal_at).toISOString() : null,
@@ -946,6 +1190,43 @@ export async function deliverSeatOrderOperation(
       `Cannot confirm seat delivery for order in status '${order.status}'`,
       409,
     );
+  }
+
+  // Enforce assigned delivery employee ownership (with explicit manager override + reason)
+  if (
+    isAuthorizedOverrideAttempt ||
+    (hasAssignedDeliveryCol && order.assigned_delivery_staff_id && order.assigned_delivery_staff_id !== principal.userId)
+  ) {
+    if (!isManager) {
+      throw new DomainError(
+        'delivery_assigned_to_other_staff',
+        'This order is assigned to another delivery employee; only the assigned employee or an authorized manager with override reason can complete delivery',
+        403,
+      );
+    }
+    const overrideReason = (options?.overrideReason || '').trim();
+    if (!options?.managerOverride || !overrideReason) {
+      throw new DomainError(
+        'manager_override_reason_required',
+        'Order is assigned to another delivery employee; explicit manager override and a non-empty reason are required',
+        409,
+      );
+    }
+
+    await appendOrderDeliveryAuditEvent(tx, {
+      tenantId: principal.tenantId,
+      outletId,
+      orderId,
+      eventType: 'DELIVERY_MANAGER_OVERRIDE',
+      actorStaffId: principal.userId,
+      notes: overrideReason,
+      payload: {
+        orderId,
+        assignedDeliveryStaffId: order.assigned_delivery_staff_id ?? null,
+        deliveredByStaffId: principal.userId,
+        overrideReason,
+      },
+    });
   }
 
   // Verify kitchen handover is complete across all tickets/items
@@ -987,6 +1268,7 @@ export async function deliverSeatOrderOperation(
           AND "id" = ${orderId}::uuid
           AND "status" = 'Released'
         RETURNING "id", "outlet_id", "status", "fulfillment_mode", "screen_id", "screen_label", "seat_number", "delivered_at", "delivered_by_staff_id", "terminal_at"
+          ${hasAssignedDeliveryCol ? sql`, "assigned_delivery_staff_id"` : sql``}
       `)
     : await tx.execute(sql`
         UPDATE "orders"
@@ -1009,6 +1291,7 @@ export async function deliverSeatOrderOperation(
       screenId: updated.screen_id ?? null,
       screenLabel: updated.screen_label ?? null,
       seatNumber: updated.seat_number ?? null,
+      assignedDeliveryStaffId: updated.assigned_delivery_staff_id ?? null,
       deliveredAt: updated.delivered_at ? new Date(updated.delivered_at).toISOString() : null,
       deliveredByStaffId: updated.delivered_by_staff_id ?? null,
       terminalAt: updated.terminal_at ? new Date(updated.terminal_at).toISOString() : null,

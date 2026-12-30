@@ -8,6 +8,7 @@ import {
   acceptStaffOrderAtomic,
   cancelStaffOrderOperation,
   deliverSeatOrderOperation,
+  reassignSeatDeliveryStaffOperation,
 } from '../../domain/staff-order-service.ts';
 import {
   updateMasterMenuItemPriceOperation,
@@ -336,6 +337,7 @@ export const staffRoutes: FastifyPluginAsync = async (fastify) => {
     async (
       request: FastifyRequest<{
         Params: { outletId: string; orderId: string };
+        Body?: { managerOverride?: boolean; overrideReason?: string };
       }>,
       reply: FastifyReply,
     ) => {
@@ -346,7 +348,42 @@ export const staffRoutes: FastifyPluginAsync = async (fastify) => {
       const result = await fastify.withStaffTenantTransaction(
         principal,
         async (tx) => {
-          return await deliverSeatOrderOperation(tx, principal, outletId, orderId, idempotencyKey);
+          return await deliverSeatOrderOperation(tx, principal, outletId, orderId, idempotencyKey, {
+            managerOverride: request.body?.managerOverride,
+            overrideReason: request.body?.overrideReason,
+          });
+        },
+        { targetOutletId: outletId },
+      );
+
+      return reply.status(200).send(result);
+    },
+  );
+
+  /**
+   * POST /staff/v1/outlets/:outletId/orders/:orderId/reassign-delivery
+   * Reassigns the delivery employee for a Cinema SeatDelivery order (manager only).
+   */
+  fastify.post(
+    '/outlets/:outletId/orders/:orderId/reassign-delivery',
+    { config: { activityType: 'qualifying_user_action' } },
+    async (
+      request: FastifyRequest<{
+        Params: { outletId: string; orderId: string };
+        Body: { newDeliveryStaffId: string; reason: string };
+      }>,
+      reply: FastifyReply,
+    ) => {
+      const principal = request.staffPrincipal!;
+      const { outletId, orderId } = request.params;
+
+      const result = await fastify.withStaffTenantTransaction(
+        principal,
+        async (tx) => {
+          return await reassignSeatDeliveryStaffOperation(tx, principal, outletId, orderId, {
+            newDeliveryStaffId: request.body?.newDeliveryStaffId,
+            reason: request.body?.reason,
+          });
         },
         { targetOutletId: outletId },
       );

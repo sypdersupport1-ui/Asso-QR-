@@ -130,10 +130,26 @@ describe('Customer KDS Status Projection (GET /customer/v1/orders/:id)', () => {
         (${TENANT_A}::uuid, ${STAFF_ALICE_ID}::uuid, ${OUTLET_CINEMA}::uuid),
         (${TENANT_A}::uuid, ${STAFF_ALICE_ID}::uuid, ${OUTLET_DINEIN}::uuid)
     `);
+    const alicePinSalt = 'kds-proj-salt';
+    const alicePinHash = crypto.scryptSync('1234', alicePinSalt, 64).toString('hex');
+    await db.execute(sql`
+      INSERT INTO "staff_operator_credentials" ("tenant_id", "staff_user_id", "pin_hash", "pin_salt")
+      VALUES (${TENANT_A}::uuid, ${STAFF_ALICE_ID}::uuid, ${alicePinHash}, ${alicePinSalt})
+    `);
+    await db.execute(sql`
+      INSERT INTO "permissions" ("id", "name", "category", "description")
+      VALUES ('seat_delivery.receive', 'Receive Seat Delivery', 'cinema', 'Receive cinema SeatDelivery handovers and confirm seat delivery')
+      ON CONFLICT ("id") DO NOTHING
+    `);
     await db.execute(sql`
       INSERT INTO "role_templates" ("tenant_id", "role_name", "is_system_template")
       VALUES (${TENANT_A}::uuid, 'BusinessOwner', true)
       ON CONFLICT DO NOTHING
+    `);
+    await db.execute(sql`
+      INSERT INTO "role_permissions" ("tenant_id", "role_template_id", "permission_id")
+      SELECT ${TENANT_A}::uuid, id, 'seat_delivery.receive'
+      FROM "role_templates" WHERE "tenant_id" = ${TENANT_A}::uuid AND "role_name" = 'BusinessOwner' LIMIT 1
     `);
     await db.execute(sql`
       INSERT INTO "staff_role_assignments" ("tenant_id", "staff_user_id", "role_template_id", "outlet_id", "status")
@@ -343,6 +359,8 @@ describe('Customer KDS Status Projection (GET /customer/v1/orders/:id)', () => {
         outletId: OUTLET_CINEMA,
         ticketId: t0.ticketId,
         actorStaffId: STAFF_ALICE_ID,
+        receivingStaffId: STAFF_ALICE_ID,
+        receivingStaffPin: '1234',
         actorRole: 'BusinessOwner',
       });
     });

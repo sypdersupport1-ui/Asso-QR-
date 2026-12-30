@@ -427,6 +427,9 @@ export interface StaffOrderResponse {
   kitchenHandoverCompleted?: boolean;
   deliveredAt?: string | null;
   deliveredByStaffId?: string | null;
+  deliveredByStaffName?: string | null;
+  assignedDeliveryStaffId?: string | null;
+  assignedDeliveryStaffName?: string | null;
   billId?: string | null;
   sessionId?: string | null;
   subtotalPaise: number;
@@ -1075,6 +1078,7 @@ export class ApiClient {
     orderId: string,
     idempotencyKey?: string,
     staffSessionToken?: string,
+    options?: { managerOverride?: boolean; overrideReason?: string },
   ): Promise<{
     order: {
       id: string;
@@ -1084,6 +1088,7 @@ export class ApiClient {
       screenId: string | null;
       screenLabel: string | null;
       seatNumber: string | null;
+      assignedDeliveryStaffId?: string | null;
       deliveredAt: string | null;
       deliveredByStaffId: string | null;
       terminalAt: string | null;
@@ -1105,12 +1110,49 @@ export class ApiClient {
       {
         method: 'POST',
         headers,
+        body: options ? JSON.stringify(options) : JSON.stringify({}),
       },
     );
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error?.message || `Failed to confirm seat delivery: HTTP ${res.status}`);
+    }
+
+    return await res.json();
+  }
+
+  async reassignSeatDelivery(
+    outletId: string,
+    orderId: string,
+    payload: { newDeliveryStaffId: string; reason: string },
+    staffSessionToken?: string,
+  ): Promise<{
+    orderId: string;
+    outletId: string;
+    previousDeliveryStaffId: string | null;
+    assignedDeliveryStaffId: string;
+    reason: string;
+  }> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (staffSessionToken) {
+      headers['Authorization'] = `Bearer ${staffSessionToken}`;
+    }
+
+    const res = await this.staffFetch(
+      `${this.baseUrl}/staff/v1/outlets/${encodeURIComponent(outletId)}/orders/${encodeURIComponent(orderId)}/reassign-delivery`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      },
+    );
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error?.message || `Failed to reassign delivery staff: HTTP ${res.status}`);
     }
 
     return await res.json();
@@ -2048,14 +2090,19 @@ export class ApiClient {
     return await res.json();
   }
 
-  async handoverKitchenTicket(outletId: string, ticketId: string, staffSessionToken: string): Promise<any> {
+  async handoverKitchenTicket(
+    outletId: string,
+    ticketId: string,
+    staffSessionToken: string,
+    recipient?: { receivingStaffId?: string; receivingStaffPin?: string },
+  ): Promise<any> {
     const res = await this.staffFetch(`${this.baseUrl}/staff/v1/outlets/${outletId}/kds/tickets/${ticketId}/handover`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${staffSessionToken}`,
       },
-      body: JSON.stringify({}),
+      body: JSON.stringify(recipient ?? {}),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
@@ -2070,6 +2117,7 @@ export class ApiClient {
     itemId: string,
     handoverQuantity: number,
     staffSessionToken: string,
+    recipient?: { receivingStaffId?: string; receivingStaffPin?: string },
   ): Promise<any> {
     const res = await this.staffFetch(`${this.baseUrl}/staff/v1/outlets/${outletId}/kds/tickets/${ticketId}/items/${itemId}/handover`, {
       method: 'POST',
@@ -2077,11 +2125,30 @@ export class ApiClient {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${staffSessionToken}`,
       },
-      body: JSON.stringify({ handoverQuantity }),
+      body: JSON.stringify({ handoverQuantity, ...(recipient ?? {}) }),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error?.message || `Failed to handover ticket item: HTTP ${res.status}`);
+    }
+    return await res.json();
+  }
+
+  async kdsListDeliveryStaff(
+    outletId: string,
+    auth?: { staffToken?: string | undefined; deviceToken?: string | undefined } | undefined,
+  ): Promise<{ staff: Array<{ id: string; name: string; role: string; roles: string[] }> }> {
+    const headers: Record<string, string> = {};
+    if (auth?.staffToken) headers['Authorization'] = `Bearer ${auth.staffToken}`;
+    if (auth?.deviceToken) headers['x-device-token'] = auth.deviceToken;
+
+    const res = await this.staffFetch(`${this.baseUrl}/staff/v1/outlets/${outletId}/kds/delivery-staff`, {
+      method: 'GET',
+      headers,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error?.message || `Failed to load delivery staff: HTTP ${res.status}`);
     }
     return await res.json();
   }
@@ -2208,18 +2275,25 @@ export class ApiClient {
     outletId: string,
     ticketId: string,
     itemId: string,
-    payload: { handoverQuantity: number },
+    payload: { handoverQuantity: number; receivingStaffId?: string | undefined; receivingStaffPin?: string | undefined },
     auth?: { staffToken?: string | undefined; deviceToken?: string | undefined } | undefined,
   ): Promise<any> {
-    return this.handoverKitchenTicketItem(outletId, ticketId, itemId, payload.handoverQuantity, auth?.staffToken || '');
+    return this.handoverKitchenTicketItem(outletId, ticketId, itemId, payload.handoverQuantity, auth?.staffToken || '', {
+      ...(payload.receivingStaffId ? { receivingStaffId: payload.receivingStaffId } : {}),
+      ...(payload.receivingStaffPin ? { receivingStaffPin: payload.receivingStaffPin } : {}),
+    });
   }
 
   async kdsHandoverTicket(
     outletId: string,
     ticketId: string,
     auth?: { staffToken?: string | undefined; deviceToken?: string | undefined } | undefined,
+    recipient?: { receivingStaffId?: string | undefined; receivingStaffPin?: string | undefined },
   ): Promise<any> {
-    return this.handoverKitchenTicket(outletId, ticketId, auth?.staffToken || '');
+    return this.handoverKitchenTicket(outletId, ticketId, auth?.staffToken || '', {
+      ...(recipient?.receivingStaffId ? { receivingStaffId: recipient.receivingStaffId } : {}),
+      ...(recipient?.receivingStaffPin ? { receivingStaffPin: recipient.receivingStaffPin } : {}),
+    });
   }
 
   async kdsToggleRush(

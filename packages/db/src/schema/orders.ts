@@ -84,6 +84,7 @@ export const orders = pgTable(
     releasedAt: timestamp('released_at', { withTimezone: true }), // Canonical lifecycle release marker
     deliveredAt: timestamp('delivered_at', { withTimezone: true }),
     deliveredByStaffId: uuid('delivered_by_staff_id'),
+    assignedDeliveryStaffId: uuid('assigned_delivery_staff_id'),
     terminalAt: timestamp('terminal_at', { withTimezone: true }),
   },
   (table) => [
@@ -121,6 +122,13 @@ export const orders = pgTable(
       columns: [table.tenantId, table.deliveredByStaffId],
       foreignColumns: [staffUsers.tenantId, staffUsers.id],
     }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.assignedDeliveryStaffId],
+      foreignColumns: [staffUsers.tenantId, staffUsers.id],
+    }).onDelete('restrict'),
+    index('idx_orders_assigned_delivery_staff')
+      .on(table.tenantId, table.outletId, table.assignedDeliveryStaffId)
+      .where(sql`assigned_delivery_staff_id IS NOT NULL`),
     check(
       'chk_orders_status_valid',
       sql`status IN ('AwaitingStaffAcceptance', 'AwaitingPayment', 'Released', 'Completed', 'Rejected', 'Expired', 'Cancelled')`,
