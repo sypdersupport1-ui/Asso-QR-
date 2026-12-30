@@ -29,6 +29,8 @@ export interface StaffOrderInboxViewProps {
   userRole?: string | undefined;
   staffUserId?: string | undefined;
   canWriteOff?: boolean | undefined;
+  canManageDelivery?: boolean | undefined;
+  canReceiveSeatDelivery?: boolean | undefined;
   onNavigateKds?: (() => void) | undefined;
 }
 
@@ -39,6 +41,8 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
   userRole = 'Cashier',
   staffUserId,
   canWriteOff,
+  canManageDelivery,
+  canReceiveSeatDelivery = false,
   onNavigateKds,
 }) => {
   const [orders, setOrders] = useState<StaffOrderResponse[]>([]);
@@ -61,7 +65,9 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
   const effectiveCanWriteOff =
     canWriteOff ??
     ['Manager', 'BusinessOwner', 'RestaurantManager', 'GeneralManager', 'Admin'].includes(userRole);
-  const isDeliveryManager = ['BusinessOwner', 'Business Owner', 'RestaurantManager', 'ShiftSupervisor', 'Manager', 'Admin'].includes(userRole);
+  const isDeliveryManager =
+    canManageDelivery ??
+    ['BusinessOwner', 'Business Owner', 'RestaurantManager', 'ShiftSupervisor'].includes(userRole);
 
   // Cinema SeatDelivery reassignment & manager override modal state
   const [reassigningOrder, setReassigningOrder] = useState<StaffOrderResponse | null>(null);
@@ -102,7 +108,7 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
       const options = filter === 'ALL' ? {} : { status: filter };
       const [res, assignedRes] = await Promise.all([
         apiClient.listStaffOrders(outletId, options, staffSessionToken),
-        typeof apiClient.listAssignedDeliveries === 'function'
+        canReceiveSeatDelivery && typeof apiClient.listAssignedDeliveries === 'function'
           ? apiClient.listAssignedDeliveries(outletId, staffSessionToken).catch(() => ({ deliveries: [] }))
           : Promise.resolve({ deliveries: [] }),
       ]);
@@ -114,7 +120,7 @@ export const StaffOrderInboxView: FC<StaffOrderInboxViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [apiClient, outletId, filter, staffSessionToken]);
+  }, [apiClient, outletId, filter, staffSessionToken, canReceiveSeatDelivery]);
 
   useEffect(() => {
     void fetchOrders();

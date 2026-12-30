@@ -18,6 +18,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ApiClient } from '../../../../packages/api-client/src/index.ts';
+import {
+  resolveDeliveryManagerCapability,
+  resolveSeatDeliveryReceiveCapability,
+  resolveEffectiveStaffRole,
+} from '../lib/staff-capabilities.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_SRC = path.resolve(__dirname, '..');
@@ -128,5 +133,57 @@ describe('Cinema Delivery Assignment UI Contracts', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it('8. Dynamic manager & runner capability resolution for Bob, Charlie, Emma, and fail-closed negative cases', () => {
+    const OUTLET_CINEMA = '22222222-2222-2222-2222-222222222222';
+    const OTHER_OUTLET = '33333333-3333-3333-3333-333333333333';
+    const ordersPageSrc = fs.readFileSync(path.join(WEB_SRC, 'app/staff/orders/page.tsx'), 'utf8');
+
+    // Bob: legacy Manager + dynamic ShiftSupervisor, no seat_delivery.receive
+    const bobRoles = [{ role_template_id: 'tpl-sup', role_name: 'ShiftSupervisor', outlet_id: OUTLET_CINEMA }];
+    const bobPerms = [];
+    assert.equal(resolveDeliveryManagerCapability(bobRoles, OUTLET_CINEMA), true);
+    assert.equal(resolveEffectiveStaffRole('Manager', bobRoles, OUTLET_CINEMA), 'ShiftSupervisor');
+    assert.equal(resolveSeatDeliveryReceiveCapability(bobPerms, OUTLET_CINEMA), false);
+
+    // Charlie: legacy Cashier + dynamic CinemaRunner + seat_delivery.receive
+    const charlieRoles = [{ role_template_id: 'tpl-run', role_name: 'CinemaRunner', outlet_id: OUTLET_CINEMA }];
+    const charliePerms = [{ permission_id: 'seat_delivery.receive', outlet_ids: [OUTLET_CINEMA], tenant_wide: false }];
+    assert.equal(resolveDeliveryManagerCapability(charlieRoles, OUTLET_CINEMA), false);
+    assert.equal(resolveEffectiveStaffRole('Cashier', charlieRoles, OUTLET_CINEMA), 'Cashier');
+    assert.equal(resolveSeatDeliveryReceiveCapability(charliePerms, OUTLET_CINEMA), true);
+
+    // Emma: legacy Staff + dynamic Kitchen, no seat_delivery.receive
+    const emmaRoles = [{ role_template_id: 'tpl-kit', role_name: 'Kitchen', outlet_id: OUTLET_CINEMA }];
+    const emmaPerms = [];
+    assert.equal(resolveDeliveryManagerCapability(emmaRoles, OUTLET_CINEMA), false);
+    assert.equal(resolveEffectiveStaffRole('Staff', emmaRoles, OUTLET_CINEMA), 'Cashier');
+    assert.equal(resolveSeatDeliveryReceiveCapability(emmaPerms, OUTLET_CINEMA), false);
+
+    // Negative cases: legacy Manager without dynamic role, custom BusinessOwner without system template, malformed/other outlet
+    assert.equal(resolveDeliveryManagerCapability([], OUTLET_CINEMA), false);
+    assert.equal(resolveEffectiveStaffRole('Manager', [], OUTLET_CINEMA), 'Cashier');
+    assert.equal(
+      resolveDeliveryManagerCapability([{ role_template_id: 'tpl-bo', role_name: 'BusinessOwner', outlet_id: null }], OUTLET_CINEMA),
+      false,
+    );
+    assert.equal(
+      resolveDeliveryManagerCapability(
+        [{ role_template_id: 'tpl-bo', role_name: 'BusinessOwner', outlet_id: null, is_system_template: true }],
+        OUTLET_CINEMA,
+      ),
+      true,
+    );
+    assert.equal(resolveDeliveryManagerCapability(null, OUTLET_CINEMA), false);
+    assert.equal(resolveDeliveryManagerCapability([{ bad: 123 }], OUTLET_CINEMA), false);
+    assert.equal(resolveDeliveryManagerCapability(bobRoles, OTHER_OUTLET), false);
+    assert.equal(resolveSeatDeliveryReceiveCapability(charliePerms, OTHER_OUTLET), false);
+
+    // Wiring contracts: StaffOrdersPage passes canManageDelivery + canReceiveSeatDelivery; StaffOrderInboxView gates runner endpoint & drops legacy Manager fallback
+    assert.match(ordersPageSrc, /canManageDelivery=\{canManageDelivery\}/);
+    assert.match(ordersPageSrc, /canReceiveSeatDelivery=\{hasPermission\('seat_delivery\.receive', outletId\)\}/);
+    assert.match(inboxSrc, /canReceiveSeatDelivery\s*&&\s*typeof apiClient\.listAssignedDeliveries === 'function'/);
+    assert.doesNotMatch(inboxSrc, /isDeliveryManager[\s\S]*?'Manager'/);
   });
 });

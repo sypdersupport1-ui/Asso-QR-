@@ -12,22 +12,25 @@ import {
   type ReactNode,
 } from 'react';
 import { getStaffApiBaseUrl, isLocalMockMode } from '../lib/customer-api';
+import {
+  type StaffRole,
+  type StaffRoleAssignmentSummary,
+  type StaffPermissionGrant,
+  resolveDeliveryManagerCapability,
+  resolveSeatDeliveryReceiveCapability,
+  resolveEffectiveStaffRole,
+} from '../lib/staff-capabilities';
 
-export { getStaffApiBaseUrl, isLocalMockMode };
-
-export type StaffRole = 'Cashier' | 'ShiftSupervisor' | 'RestaurantManager' | 'BusinessOwner';
-
-function normalizeStaffRole(role: string | undefined): StaffRole {
-  if (
-    role === 'Cashier' ||
-    role === 'ShiftSupervisor' ||
-    role === 'RestaurantManager' ||
-    role === 'BusinessOwner'
-  ) {
-    return role;
-  }
-  return 'Cashier';
-}
+export {
+  getStaffApiBaseUrl,
+  isLocalMockMode,
+  type StaffRole,
+  type StaffRoleAssignmentSummary,
+  type StaffPermissionGrant,
+  resolveDeliveryManagerCapability,
+  resolveSeatDeliveryReceiveCapability,
+  resolveEffectiveStaffRole,
+};
 
 export type StaffAuthStatus = 'loading' | 'authenticated' | 'unauthenticated' | 'error';
 
@@ -36,18 +39,6 @@ export interface AssignedOutletSummary {
   name: string;
   timezone: string;
   is_active: boolean;
-}
-
-export interface StaffPermissionGrant {
-  permission_id: string;
-  outlet_ids: string[];
-  tenant_wide: boolean;
-}
-
-export interface StaffRoleAssignmentSummary {
-  role_template_id: string;
-  role_name: string;
-  outlet_id: string | null;
 }
 
 export interface StaffUserProfile {
@@ -84,6 +75,7 @@ export interface StaffContextValue {
   roleAssignments: StaffRoleAssignmentSummary[];
   permissions: StaffPermissionGrant[];
   hasPermission: (permissionId: string, targetOutletId?: string | null) => boolean;
+  canManageDelivery: boolean;
   authStatus: StaffAuthStatus;
   authError: string | null;
   isMockMode: boolean;
@@ -133,10 +125,20 @@ export const StaffProvider: FC<StaffProviderProps> = ({
   const [authError, setAuthError] = useState<string | null>(null);
 
   const applyProfile = useCallback((profile: StaffBootstrapProfile) => {
+    const resolvedOutletId =
+      outletId && profile.assigned_outlets.some((o) => o.id === outletId)
+        ? outletId
+        : (profile.assigned_outlets[0]?.id ?? '');
     setStaffUser(profile.staff_user);
     setSession(profile.session);
     setCurrentUserId(profile.staff_user.id);
-    setUserRole(normalizeStaffRole(profile.staff_user.role));
+    setUserRole(
+      resolveEffectiveStaffRole(
+        profile.staff_user.role,
+        profile.role_assignments,
+        resolvedOutletId,
+      ),
+    );
     setStaffSessionToken(''); // Browser auth uses HttpOnly cookie only; never hold bearer token in state
     setAssignedOutlets(profile.assigned_outlets);
     setRoleAssignments(profile.role_assignments);
@@ -150,7 +152,7 @@ export const StaffProvider: FC<StaffProviderProps> = ({
     });
     setAuthStatus('authenticated');
     setAuthError(null);
-  }, []);
+  }, [outletId]);
 
   const clearAuthState = useCallback((nextStatus: StaffAuthStatus, errorMessage: string | null) => {
     setStaffUser(null);
@@ -255,6 +257,11 @@ export const StaffProvider: FC<StaffProviderProps> = ({
     [mockMode, permissions],
   );
 
+  const canManageDelivery = useMemo(
+    () => (mockMode ? true : resolveDeliveryManagerCapability(roleAssignments, outletId)),
+    [mockMode, roleAssignments, outletId],
+  );
+
   const value = useMemo<StaffContextValue>(
     () => ({
       outletId,
@@ -271,6 +278,7 @@ export const StaffProvider: FC<StaffProviderProps> = ({
       roleAssignments,
       permissions,
       hasPermission,
+      canManageDelivery,
       authStatus,
       authError,
       isMockMode: mockMode,
@@ -289,6 +297,7 @@ export const StaffProvider: FC<StaffProviderProps> = ({
       roleAssignments,
       permissions,
       hasPermission,
+      canManageDelivery,
       authStatus,
       authError,
       mockMode,
