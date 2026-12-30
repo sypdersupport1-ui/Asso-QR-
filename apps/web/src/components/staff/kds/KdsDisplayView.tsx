@@ -135,19 +135,25 @@ export const KdsDisplayView: FC<KdsDisplayViewProps> = ({
   const [seatReceivingPin, setSeatReceivingPin] = useState<string>('');
   const [seatHandoverSubmitting, setSeatHandoverSubmitting] = useState<boolean>(false);
 
-  // Fetch outlet-scoped eligible delivery staff in live mode
+  // Fetch outlet-scoped eligible delivery staff in live mode (supports HttpOnly cookie bridge via credentials: 'include')
   useEffect(() => {
-    if (isLocalMockMode() || !outletId || (!staffSessionToken && !deviceToken)) return;
+    if (isLocalMockMode() || !outletId) {
+      setOutletDeliveryStaff([]);
+      return;
+    }
     let cancelled = false;
+    setOutletDeliveryStaff([]);
     void apiClient
       .kdsListDeliveryStaff(outletId, { deviceToken, staffToken: staffSessionToken })
       .then((res) => {
-        if (!cancelled && Array.isArray(res?.staff)) {
-          setOutletDeliveryStaff(res.staff);
+        if (!cancelled) {
+          setOutletDeliveryStaff(Array.isArray(res?.staff) ? res.staff : []);
         }
       })
       .catch(() => {
-        // Non-fatal; handover modal will show empty selector if unavailable
+        if (!cancelled) {
+          setOutletDeliveryStaff([]);
+        }
       });
     return () => {
       cancelled = true;

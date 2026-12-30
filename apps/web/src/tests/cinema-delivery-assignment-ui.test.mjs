@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ApiClient } from '../../../../packages/api-client/src/index.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_SRC = path.resolve(__dirname, '..');
@@ -72,5 +73,52 @@ describe('Cinema Delivery Assignment UI Contracts', () => {
     assert.match(kdsModalSrc, /data-testid="handover-delivery-staff-select"/);
     assert.match(kdsModalSrc, /data-testid="handover-delivery-pin-input"/);
     assert.match(kdsModalSrc, /disabled=\{Boolean\(assignedDeliveryStaffId\)\}/);
+  });
+
+  it('6. KdsDisplayView loads delivery staff in HttpOnly cookie mode (empty staffSessionToken) and clears stale outlet state', () => {
+    // Must not guard out when staffSessionToken is empty and deviceToken is undefined
+    assert.doesNotMatch(kdsDisplaySrc, /\(!staffSessionToken\s*&&\s*!deviceToken\)/);
+    assert.match(kdsDisplaySrc, /if\s*\(isLocalMockMode\(\)\s*\|\|\s*!outletId\)/);
+    assert.match(kdsDisplaySrc, /setOutletDeliveryStaff\(\[\]\)/);
+    assert.match(kdsDisplaySrc, /if\s*\(!cancelled\)/);
+  });
+
+  it('7. ApiClient.kdsListDeliveryStaff uses credentials: include in cookie mode and rejects 401/403 without populating', async () => {
+    const originalFetch = globalThis.fetch;
+    try {
+      const calls = [];
+      globalThis.fetch = async (url, init) => {
+        calls.push({ url: String(url), init });
+        return new Response(
+          JSON.stringify({
+            staff: [{ id: 'runner-1', name: 'Runner One', role: 'CinemaRunner', roles: ['CinemaRunner'] }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      };
+
+      const client = new ApiClient('https://preview.example.test');
+      const res = await client.kdsListDeliveryStaff('outlet-1', { deviceToken: undefined, staffToken: '' });
+      assert.equal(res.staff.length, 1);
+      assert.equal(res.staff[0].name, 'Runner One');
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].init.credentials, 'include');
+      const hdrs = new Headers(calls[0].init.headers);
+      assert.equal(hdrs.get('Authorization'), null);
+      assert.equal(hdrs.get('X-ASSO-Requested-With'), 'web-client');
+
+      // 401/403 rejection throws cleanly
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({ error: { code: 'unauthorized', message: 'Staff authentication required' } }),
+          { status: 403, headers: { 'content-type': 'application/json' } },
+        );
+      await assert.rejects(
+        () => client.kdsListDeliveryStaff('outlet-2', { deviceToken: undefined, staffToken: '' }),
+        /Staff authentication required/,
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });
