@@ -46,8 +46,11 @@ export interface StoredOrderTrackingRecord {
 const SESSION_PREFIX = 'asso_qr_session:';
 const TRACKING_PREFIX = 'asso_order_tracking:';
 const RECENT_ORDER_PREFIX = 'asso_recent_order:';
+const RECENT_ORDER_INDEX_KEY = 'asso_recent_order_index';
 const LAST_QR_KEY = 'asso_last_qr_token';
 const MOST_RECENT_ORDER_KEY = 'asso_most_recent_order';
+export const TRACKING_RETENTION_MS = 24 * 60 * 60 * 1000;
+const MAX_RECENT_TRACKING_ENTRIES = 10;
 
 /**
  * Returns true ONLY in local development when explicitly opted in via NEXT_PUBLIC_MOCK_API=true.
@@ -128,6 +131,75 @@ function getSafeSessionStorage(): Storage | null {
   }
 }
 
+function getSafeLocalStorage(): Storage | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function getTrackingStorage(): Storage | null {
+  return getSafeLocalStorage() ?? getSafeSessionStorage();
+}
+
+export function isTrackingRecordExpired(
+  record: Partial<StoredOrderTrackingRecord> | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!record || typeof record.orderId !== 'string' || typeof record.createdAt !== 'string') {
+    return true;
+  }
+  const createdMs = Date.parse(record.createdAt);
+  if (!Number.isFinite(createdMs)) return true;
+  return nowMs - createdMs > TRACKING_RETENTION_MS;
+}
+
+function parseValidTrackingRecord(raw: string | null, nowMs = Date.now()): StoredOrderTrackingRecord | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as StoredOrderTrackingRecord;
+    if (isTrackingRecordExpired(parsed, nowMs)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function pruneTrackingIndex(storage: Storage, nowMs = Date.now()): string[] {
+  let ids: string[] = [];
+  const rawIndex = storage.getItem(RECENT_ORDER_INDEX_KEY);
+  if (rawIndex) {
+    try {
+      const parsed = JSON.parse(rawIndex);
+      if (Array.isArray(parsed)) {
+        ids = parsed.filter((id): id is string => typeof id === 'string');
+      }
+    } catch {
+      ids = [];
+    }
+  }
+  const validIds: string[] = [];
+  for (const id of ids) {
+    const key = `${TRACKING_PREFIX}${id}`;
+    const valid = parseValidTrackingRecord(storage.getItem(key), nowMs);
+    if (valid) {
+      validIds.push(id);
+    } else {
+      storage.removeItem(key);
+    }
+  }
+  const bounded = validIds.slice(0, MAX_RECENT_TRACKING_ENTRIES);
+  for (const overflowId of validIds.slice(MAX_RECENT_TRACKING_ENTRIES)) {
+    storage.removeItem(`${TRACKING_PREFIX}${overflowId}`);
+  }
+  storage.setItem(RECENT_ORDER_INDEX_KEY, JSON.stringify(bounded));
+  return bounded;
+}
+
 export function saveCustomerSession(qrToken: string, context: QrContextResponse): StoredCustomerSession {
   const record: StoredCustomerSession = {
     qrToken,
@@ -160,15 +232,25 @@ export function loadLastQrToken(): string | null {
   return storage.getItem(LAST_QR_KEY);
 }
 
-export function saveOrderTracking(record: StoredOrderTrackingRecord): void {
-  const storage = getSafeSessionStorage();
+export function saveOrderTracking(record: StoredOrderTrackingRecord, nowMs = Date.now()): void {
+  const storage = getTrackingStorage();
   if (!storage) return;
+  if (isTrackingRecordExpired(record, nowMs)) {
+    storage.removeItem(`${TRACKING_PREFIX}${record.orderId}`);
+    return;
+  }
   storage.setItem(`${TRACKING_PREFIX}${record.orderId}`, JSON.stringify(record));
+  const currentIds = pruneTrackingIndex(storage, nowMs).filter((id) => id !== record.orderId);
+  const nextIds = [record.orderId, ...currentIds].slice(0, MAX_RECENT_TRACKING_ENTRIES);
+  for (const overflowId of [record.orderId, ...currentIds].slice(MAX_RECENT_TRACKING_ENTRIES)) {
+    storage.removeItem(`${TRACKING_PREFIX}${overflowId}`);
+  }
+  storage.setItem(RECENT_ORDER_INDEX_KEY, JSON.stringify(nextIds));
 }
 
-export function saveRecentOrder(record: StoredOrderTrackingRecord): void {
-  saveOrderTracking(record);
-  const storage = getSafeSessionStorage();
+export function saveRecentOrder(record: StoredOrderTrackingRecord, nowMs = Date.now()): void {
+  saveOrderTracking(record, nowMs);
+  const storage = getTrackingStorage();
   if (!storage) return;
   if (record.qrToken) {
     storage.setItem(`${RECENT_ORDER_PREFIX}${record.qrToken}`, JSON.stringify(record));
@@ -176,49 +258,45 @@ export function saveRecentOrder(record: StoredOrderTrackingRecord): void {
   storage.setItem(MOST_RECENT_ORDER_KEY, JSON.stringify(record));
 }
 
-export function loadOrderTracking(orderId: string): StoredOrderTrackingRecord | null {
-  const storage = getSafeSessionStorage();
+export function loadOrderTracking(orderId: string, nowMs = Date.now()): StoredOrderTrackingRecord | null {
+  const storage = getTrackingStorage();
   if (!storage) return null;
-  const raw = storage.getItem(`${TRACKING_PREFIX}${orderId}`);
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as StoredOrderTrackingRecord;
-  } catch {
+  const key = `${TRACKING_PREFIX}${orderId}`;
+  const valid = parseValidTrackingRecord(storage.getItem(key), nowMs);
+  if (!valid) {
+    storage.removeItem(key);
     return null;
   }
+  return valid;
 }
 
-export function loadRecentOrder(currentQrToken?: string): StoredOrderTrackingRecord | null {
-  const storage = getSafeSessionStorage();
+export function loadRecentOrder(currentQrToken?: string, nowMs = Date.now()): StoredOrderTrackingRecord | null {
+  const storage = getTrackingStorage();
   if (!storage) return null;
 
   if (currentQrToken) {
-    const scopedRaw = storage.getItem(`${RECENT_ORDER_PREFIX}${currentQrToken}`);
-    if (scopedRaw) {
-      try {
-        return JSON.parse(scopedRaw) as StoredOrderTrackingRecord;
-      } catch {
-        return null;
-      }
+    const scopedKey = `${RECENT_ORDER_PREFIX}${currentQrToken}`;
+    const scoped = parseValidTrackingRecord(storage.getItem(scopedKey), nowMs);
+    if (scoped) {
+      return scoped;
     }
+    storage.removeItem(scopedKey);
   }
 
-  const raw = storage.getItem(MOST_RECENT_ORDER_KEY);
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as StoredOrderTrackingRecord;
-    // Customer Session Isolation: do not leak previous order if QR context differs
-    if (currentQrToken && parsed.qrToken && parsed.qrToken !== currentQrToken) {
-      return null;
-    }
-    return parsed;
-  } catch {
+  const recent = parseValidTrackingRecord(storage.getItem(MOST_RECENT_ORDER_KEY), nowMs);
+  if (!recent) {
+    storage.removeItem(MOST_RECENT_ORDER_KEY);
     return null;
   }
+  // Customer Session Isolation: do not leak previous order if QR context differs
+  if (currentQrToken && recent.qrToken && recent.qrToken !== currentQrToken) {
+    return null;
+  }
+  return recent;
 }
 
 export function clearCustomerRecentOrders(newQrToken?: string): void {
-  const storage = getSafeSessionStorage();
+  const storage = getTrackingStorage();
   if (!storage) return;
   const raw = storage.getItem(MOST_RECENT_ORDER_KEY);
   if (raw) {

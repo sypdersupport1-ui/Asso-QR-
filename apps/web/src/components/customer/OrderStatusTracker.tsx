@@ -108,6 +108,8 @@ export const OrderStatusTracker: FC<OrderStatusTrackerProps> = ({ orderId }) => 
   const [verifyingManualCode, setVerifyingManualCode] = useState<boolean>(false);
   const [manualCodeError, setManualCodeError] = useState<string | null>(null);
   const [showReceiptModal, setShowReceiptModal] = useState<boolean>(false);
+  const [showTrackingCode, setShowTrackingCode] = useState<boolean>(false);
+  const [copiedTrackingCode, setCopiedTrackingCode] = useState<boolean>(false);
 
   const mockMode = isLocalMockMode();
 
@@ -141,14 +143,22 @@ export const OrderStatusTracker: FC<OrderStatusTrackerProps> = ({ orderId }) => 
       }
       return snapshot;
     } catch (err: unknown) {
+      const httpStatus = (err as { status?: number })?.status;
+      const errCode = (err as { code?: string })?.code;
       const msg = err instanceof Error ? err.message : 'Unable to fetch order status.';
       if (
+        httpStatus === 401 ||
+        errCode === 'guest_session_unauthorized' ||
+        errCode === 'invalid_tracking_token' ||
         msg.includes('401') ||
         msg.includes('tracking_token') ||
         msg.includes('missing_tracking_token') ||
-        /tracking token|authorization required|invalid_tracking_token/i.test(msg)
+        /tracking token|authorization required|invalid_tracking_token|guest session/i.test(msg)
       ) {
         setMissingTrackingCode(true);
+        setPollingActive(false);
+      } else if (httpStatus === 404 || errCode === 'order_not_found') {
+        setErrorMsg('Order not found. Please check your Order ID.');
         setPollingActive(false);
       } else {
         setErrorMsg(msg);
@@ -295,8 +305,16 @@ export const OrderStatusTracker: FC<OrderStatusTrackerProps> = ({ orderId }) => 
                   if (!isTerminalOrderStatus(res.order.status)) {
                     setPollingActive(true);
                   }
-                } catch {
-                  setManualCodeError('Invalid tracking code for this order. Please verify your receipt.');
+                } catch (err: unknown) {
+                  const httpStatus = (err as { status?: number })?.status;
+                  const errCode = (err as { code?: string })?.code;
+                  if (httpStatus === 404 || errCode === 'order_not_found') {
+                    setManualCodeError('Order not found. Please check the Order ID.');
+                  } else if (httpStatus === 401 || errCode === 'invalid_tracking_token' || errCode === 'guest_session_unauthorized') {
+                    setManualCodeError('Invalid tracking code for this order. Please verify your receipt.');
+                  } else {
+                    setManualCodeError('Unable to verify tracking code right now. Please check your connection and try again.');
+                  }
                 } finally {
                   setVerifyingManualCode(false);
                 }
@@ -864,6 +882,92 @@ export const OrderStatusTracker: FC<OrderStatusTrackerProps> = ({ orderId }) => 
           )}
         </div>
       </div>
+
+      {/* Cross-Device Recovery: Explicit Show/Copy Private Tracking Code */}
+      {storedTracking?.trackingToken && (
+        <div
+          data-testid="private-tracking-code-box"
+          style={{
+            backgroundColor: '#F8FAFC',
+            border: '1px solid #E2E8F0',
+            borderRadius: '14px',
+            padding: '12px 14px',
+            marginBottom: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontSize: '12px', fontWeight: 700, color: '#0F172A' }}>
+                Private Tracking Code
+              </div>
+              <div style={{ fontSize: '11px', color: '#64748B' }}>
+                Keep this code private. Use it with your Order ID to reopen tracking on another device.
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+              <button
+                type="button"
+                data-testid="toggle-tracking-code-btn"
+                onClick={() => setShowTrackingCode((prev) => !prev)}
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: '8px',
+                  border: '1px solid #CBD5E1',
+                  backgroundColor: '#FFFFFF',
+                  color: '#0F172A',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                {showTrackingCode ? 'Hide' : 'Show'}
+              </button>
+              <button
+                type="button"
+                data-testid="copy-tracking-code-btn"
+                onClick={() => {
+                  if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                    void navigator.clipboard.writeText(storedTracking.trackingToken).then(() => {
+                      setCopiedTrackingCode(true);
+                      setTimeout(() => setCopiedTrackingCode(false), 2000);
+                    });
+                  }
+                }}
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: '8px',
+                  border: '1px solid #CBD5E1',
+                  backgroundColor: '#FFFFFF',
+                  color: '#0F172A',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                {copiedTrackingCode ? 'Copied ✓' : 'Copy Code'}
+              </button>
+            </div>
+          </div>
+          {showTrackingCode && (
+            <div
+              data-testid="revealed-tracking-code"
+              style={{
+                marginTop: '8px',
+                padding: '8px 10px',
+                borderRadius: '8px',
+                backgroundColor: '#FFFFFF',
+                border: '1px solid #CBD5E1',
+                fontFamily: 'monospace',
+                fontSize: '12px',
+                color: '#0F172A',
+                wordBreak: 'break-all',
+              }}
+            >
+              {storedTracking.trackingToken}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Bottom Actions */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>

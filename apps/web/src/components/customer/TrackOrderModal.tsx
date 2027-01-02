@@ -109,15 +109,26 @@ export const TrackOrderModal: FC<TrackOrderModalProps> = ({
 
       navigateToTracking(fetchedOrder.id);
     } catch (err: unknown) {
+      const httpStatus = (err as { status?: number })?.status;
+      const errCode = (err as { code?: string })?.code;
       const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('Sequential') || msg.includes('invalid_order_id_format')) {
+      if (msg.includes('Sequential') || errCode === 'invalid_order_id_format') {
         setErrorMsg(
           'Please enter your full Order ID (e.g. ord-3f486e1a-5864-476c-957f-48187dea9f81). Daily numbers such as #005 are for counter pickup and cannot be used for order tracking.'
         );
-      } else if (msg.includes('401') || msg.includes('tracking_token') || msg.includes('Authorization required')) {
-        setErrorMsg('Please enter the private Tracking Code from your order confirmation or receipt to view this order.');
-      } else {
+      } else if (
+        httpStatus === 401 ||
+        errCode === 'invalid_tracking_token' ||
+        errCode === 'guest_session_unauthorized' ||
+        msg.includes('401') ||
+        msg.includes('tracking_token') ||
+        msg.includes('Authorization required')
+      ) {
+        setErrorMsg('Please enter the valid private Tracking Code from your order confirmation or receipt to view this order.');
+      } else if (httpStatus === 404 || errCode === 'order_not_found') {
         setErrorMsg('Unable to find an order with this Order ID. Please check the ID from your receipt or confirmation screen.');
+      } else {
+        setErrorMsg('Unable to verify order right now. Please check your connection and try again.');
       }
     } finally {
       setValidating(false);

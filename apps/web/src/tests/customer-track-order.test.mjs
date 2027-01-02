@@ -409,10 +409,66 @@ test('Customer UI Track My Order Automated Test Suite', async (t) => {
   });
 
   await t.test('11. Expired/missing tracking session handling & recovery prompt', () => {
-    // Given an orderId not present in sessionStorage
+    // Given an orderId not present in storage
     const missing = loadOrderTracking('ord-unknown-session-999');
     assert.equal(missing, null);
-    // When tracking token is missing, the UI transitions to missingTrackingCode = true,
-    // rendering the private tracking code entry prompt instead of a permanent dead end.
+  });
+
+  await t.test('12. localStorage retains tracking across browser restarts and prunes expired (>24h) records', () => {
+    const localMap = new Map();
+    const sessionMap = new Map();
+    const makeStore = (m) => ({
+      getItem: (k) => m.get(k) ?? null,
+      setItem: (k, v) => m.set(k, String(v)),
+      removeItem: (k) => m.delete(k),
+    });
+    global.window = {
+      localStorage: makeStore(localMap),
+      sessionStorage: makeStore(sessionMap),
+    };
+
+    const nowMs = Date.now();
+    saveRecentOrder(
+      {
+        orderId: 'ord-persist-1',
+        tenantId: 't-1',
+        outletId: 'o-1',
+        trackingToken: 'trk_persist_1',
+        qrToken: 'universal-cinema',
+        createdAt: new Date(nowMs - 7 * 60 * 60 * 1000).toISOString(), // 7 hours old (still < 24h)
+      },
+      nowMs,
+    );
+    saveRecentOrder(
+      {
+        orderId: 'ord-expired-1',
+        tenantId: 't-1',
+        outletId: 'o-1',
+        trackingToken: 'trk_expired_1',
+        qrToken: 'universal-cinema',
+        createdAt: new Date(nowMs - 25 * 60 * 60 * 1000).toISOString(), // > 24h old
+      },
+      nowMs,
+    );
+
+    // Simulate browser restart (fresh empty sessionStorage, same localStorage)
+    global.window.sessionStorage = makeStore(new Map());
+    const retained = loadOrderTracking('ord-persist-1', nowMs);
+    assert.ok(retained);
+    assert.equal(retained.trackingToken, 'trk_persist_1');
+    assert.equal(loadOrderTracking('ord-expired-1', nowMs), null);
+    assert.equal(localMap.has('asso_order_tracking:ord-expired-1'), false);
+
+    // Cross-device recovery UI & 401 handling contracts
+    const trackerSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'apps/web/src/components/customer/OrderStatusTracker.tsx'),
+      'utf8',
+    );
+    assert.match(trackerSrc, /data-testid="private-tracking-code-box"/);
+    assert.match(trackerSrc, /data-testid="toggle-tracking-code-btn"/);
+    assert.match(trackerSrc, /data-testid="copy-tracking-code-btn"/);
+    assert.match(trackerSrc, /httpStatus === 401/);
+    assert.match(trackerSrc, /guest_session_unauthorized/);
+    assert.doesNotMatch(trackerSrc, /router\.push\([^)]*trackingToken/);
   });
 });

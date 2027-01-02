@@ -952,7 +952,15 @@ export class ApiClient {
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.error?.message || `Failed to fetch order: HTTP ${res.status}`);
+      const error = new Error(err.error?.message || `Failed to fetch order: HTTP ${res.status}`) as Error & {
+        status?: number;
+        code?: string;
+      };
+      error.status = res.status;
+      if (typeof err.error?.code === 'string') {
+        error.code = err.error.code;
+      }
+      throw error;
     }
 
     return await res.json();

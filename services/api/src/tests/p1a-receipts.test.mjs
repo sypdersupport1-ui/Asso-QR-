@@ -322,6 +322,23 @@ describe('P1-A.1: Staff & Customer Order & Payment Receipt APIs', () => {
     });
     assert.equal(invalidTokenWithValidCookie.status, 401);
 
+    // Valid x-tracking-token works even when accompanied by an expired/invalid guest cookie;
+    // expired/invalid guest cookie alone returns 401.
+    const validTokenExpiredCookie = await fetch(`${baseUrl}/customer/v1/orders/${ORDER_CINEMA}/receipt`, {
+      headers: {
+        'x-tracking-token': TRACK_CINEMA,
+        Cookie: 'asso_guest_session=expired_or_invalid_guest_cookie_token',
+      },
+    });
+    assert.equal(validTokenExpiredCookie.status, 200);
+
+    const expiredCookieOnly = await fetch(`${baseUrl}/customer/v1/orders/${ORDER_CINEMA}/receipt`, {
+      headers: {
+        Cookie: 'asso_guest_session=expired_or_invalid_guest_cookie_token',
+      },
+    });
+    assert.equal(expiredCookieOnly.status, 401);
+
     // Token in URL query param (?token= and ?tracking_token=) -> 400 url_token_transport_forbidden
     const urlToken = await fetch(`${baseUrl}/customer/v1/orders/${ORDER_CINEMA}/receipt?token=${TRACK_CINEMA}`);
     assert.equal(urlToken.status, 400);

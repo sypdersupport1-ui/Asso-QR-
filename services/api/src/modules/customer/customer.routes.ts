@@ -1108,11 +1108,12 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
       });
     };
 
-    const receipt = guestToken
-      ? await withGuestSessionTransaction(fastify.db, guestToken, async (tx, session) =>
-          runReceiptLookup(tx, session.id),
-        )
-      : await runReceiptLookup(fastify.db);
+    const receipt =
+      !trackingToken && guestToken
+        ? await withGuestSessionTransaction(fastify.db, guestToken, async (tx, session) =>
+            runReceiptLookup(tx, session.id),
+          )
+        : await runReceiptLookup(fastify.db);
 
     reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     reply.header('Referrer-Policy', 'no-referrer');
@@ -1409,11 +1410,12 @@ export const customerRoutes: FastifyPluginAsync = async (fastify) => {
         return { order, lineRows, kitchenHandoverCompleted, projectedStatus };
       };
 
-      const { order, lineRows, kitchenHandoverCompleted, projectedStatus } = guestToken
-        ? await withGuestSessionTransaction(fastify.db, guestToken, async (tx, session) =>
-            await runOrderLookup(tx, session.id),
-          )
-        : await runOrderLookup(fastify.db);
+      const { order, lineRows, kitchenHandoverCompleted, projectedStatus } =
+        !trackingToken && guestToken
+          ? await withGuestSessionTransaction(fastify.db, guestToken, async (tx, session) =>
+              await runOrderLookup(tx, session.id),
+            )
+          : await runOrderLookup(fastify.db);
 
       reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
       reply.header('Referrer-Policy', 'no-referrer');

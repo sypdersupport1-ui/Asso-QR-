@@ -734,6 +734,51 @@ test('Task 1.5 — Fastify Customer API & SP-11 Guest Session Lifecycle Suite', 
       });
       assert.equal(failClosedMixedRes.statusCode, 401);
 
+      // Step D2b: Valid x-tracking-token succeeds (200) even alongside an EXPIRED asso_guest_session cookie;
+      // expired cookie alone or with invalid tracking token fails closed (401).
+      const expiredGuest = await createGuestSessionTransaction(drizzleDb, {
+        tenantId,
+        outletId,
+        contextId,
+        contextGeneration: 1,
+      });
+      await drizzleDb.execute(sql`
+        UPDATE "guest_sessions"
+        SET "created_at" = NOW() - INTERVAL '7 hours',
+            "last_activity_at" = NOW() - INTERVAL '4 hours',
+            "expires_at" = NOW() - INTERVAL '2 hours',
+            "absolute_expires_at" = NOW() - INTERVAL '1 hour'
+        WHERE "id" = ${expiredGuest.session.id}::uuid
+      `);
+
+      const validTokenExpiredCookie = await server.inject({
+        method: 'GET',
+        url: `/customer/v1/orders/${orderBody.id}`,
+        headers: {
+          cookie: `asso_guest_session=${expiredGuest.rawToken}`,
+          'x-tracking-token': orderBody.tracking_token,
+        },
+      });
+      assert.equal(validTokenExpiredCookie.statusCode, 200);
+      assert.equal(JSON.parse(validTokenExpiredCookie.body).order.tracking_token, undefined);
+
+      const invalidTokenExpiredCookie = await server.inject({
+        method: 'GET',
+        url: `/customer/v1/orders/${orderBody.id}`,
+        headers: {
+          cookie: `asso_guest_session=${expiredGuest.rawToken}`,
+          'x-tracking-token': 'trk_invalid_token_value',
+        },
+      });
+      assert.equal(invalidTokenExpiredCookie.statusCode, 401);
+
+      const expiredCookieOnly = await server.inject({
+        method: 'GET',
+        url: `/customer/v1/orders/${orderBody.id}`,
+        headers: { cookie: `asso_guest_session=${expiredGuest.rawToken}` },
+      });
+      assert.equal(expiredCookieOnly.statusCode, 401);
+
       // Step D3: Cross-tenant guest-session isolation on GET /customer/v1/orders/:id
       const tenantBId = crypto.randomUUID();
       const outletBId = crypto.randomUUID();
